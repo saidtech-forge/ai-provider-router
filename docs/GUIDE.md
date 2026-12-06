@@ -48,7 +48,11 @@ aiswap accounts list
   accounts that list it, and a limit on one key moves the request to the next.
 - **Subscription logins** are on the dashboard's Accounts page, in the **Subscriptions** panel
   (it shows each CLI, its version and whether it is signed in):
-  - **ChatGPT / Codex plan** can be connected. Click **connect ChatGPT**, approve in the browser
+  - **ChatGPT / Codex plan** is built but **not working yet**: the browser approval succeeds and
+    OpenAI returns a code, then OpenAI's token endpoint answers `invalid_grant` to every request
+    shaped as its documentation describes (verified on two ports and four sign-ins). The flow is
+    a preview on OpenAI's side; until they fix it or clarify, connecting fails with that message.
+    When it works: click **connect ChatGPT**, approve in the browser
     tab that opens. This uses OpenAI's own "Sign in with ChatGPT" for open-source tools, with a
     separate login of its own, so your Codex CLI session is never read, refreshed or logged out.
     Add it again for another ChatGPT account. If its session ever expires, the account shows

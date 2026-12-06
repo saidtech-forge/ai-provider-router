@@ -118,7 +118,9 @@ def detect(connected_providers: set[str] | None = None) -> list[Subscription]:
                 "Connected: requests can use your ChatGPT plan."
                 if is_connected
                 else "OpenAI allows open-source tools to use your ChatGPT plan through its own sign-in. "
-                "The gateway signs in separately, so your Codex CLI login is never touched or refreshed."
+                "The gateway signs in separately, so your Codex CLI login is never touched or refreshed. "
+                "Known issue: OpenAI's preview currently rejects the final step (invalid_grant), "
+                "so connecting may fail until OpenAI fixes it."
             ),
             next_step="Add another ChatGPT account" if is_connected else "Connect ChatGPT",
             install_hint="" if installed else "Optional: npm i -g @openai/codex (the gateway does not need it)",

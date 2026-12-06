@@ -56,6 +56,7 @@ mock server (HTTP boundary only). CI mirrors this on GitHub Actions.
 ## Status
 
 Milestone 001 complete (see `specs/001-ai-provider-swap/`). Tool calls work in both protocols,
-streaming or not. A ChatGPT plan connects through OpenAI's own sign-in for open-source tools;
+streaming or not. A ChatGPT plan sign-in (OpenAI's own flow for open-source tools) is built but
+currently refused by OpenAI's preview token endpoint (`invalid_grant`), so it does not connect yet;
 Claude Pro/Max and Gemini plan logins are detected and explained but not routed, because those
 providers prohibit it (API keys work for both).

@@ -208,7 +208,7 @@ async def finish_login(attempt: Attempt, code: str, issued_client_id: str | None
         }
     )
     if response.status_code != 200:
-        raise LoginError(f"OpenAI rejected the sign-in code (HTTP {response.status_code})")
+        raise LoginError(f"OpenAI rejected the sign-in code (HTTP {response.status_code}: {_error_text(response)})")
     tokens = response.json()
     scopes = str(tokens.get("scope", "")).split()
     if PLAN_SCOPE not in scopes:
@@ -294,6 +294,20 @@ async def access_token(account: Account) -> str:
         if response.status_code in {400, 401} and (code in TERMINAL_REFRESH_ERRORS or response.status_code == 401):
             raise LoginRequired(code or "refresh rejected")
         raise UpstreamError("server_error" if response.status_code >= 500 else "network")
+
+
+def _error_text(response: httpx.Response) -> str:
+    """OpenAI's error code and description for the owner; error bodies carry no credentials."""
+    try:
+        body = response.json()
+    except ValueError:
+        return response.text[:200]
+    if not isinstance(body, dict):
+        return str(body)[:200]
+    error = body.get("error")
+    if isinstance(error, dict):
+        return f"{error.get('code') or error.get('type') or ''} {error.get('message') or ''}".strip()[:300]
+    return f"{error or ''} {body.get('error_description') or body.get('message') or ''}".strip()[:300]
 
 
 def _error_code(response: httpx.Response) -> str:
