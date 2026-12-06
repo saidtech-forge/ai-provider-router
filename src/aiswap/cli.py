@@ -38,14 +38,15 @@ async def _ensure_token() -> str:
     sm = _sessionmaker()
     async with sm() as session:
         settings = await Settings.load(session)
+        await session.close()
         if settings.proxy_token_hash:
-            await session.close()
-            return ""
+            existing = secrets.get_proxy_token()
+            return existing or ""
         token = generate_token()
         await set_setting(session, "proxy_token_hash", hash_token(token))
+        secrets.set_proxy_token(token)
         await session.commit()
-        await session.close()
-        console.print(f"[green]generated proxy token (store it now):[/green] {token}")
+        console.print(f"[green]generated proxy token (also stored in credential manager):[/green] {token}")
         return token
 
 
@@ -80,6 +81,27 @@ def init() -> None:
             model = Prompt.ask("Model/group to route (e.g. gpt-5.1)")
             session.add(PoolEntry(group_name=model, position=1, account_id=account.id, preferred=True))
             await session.commit()
+
+        # PC scan: import everything else found, zero effort (owner requirement)
+        from aiswap.discovery import import_new  # noqa: PLC0415
+        from aiswap.discovery import scan as pc_scan
+
+        result = pc_scan()
+        if result.candidates:
+            for note in result.notes:
+                console.print(f"[yellow]{note}[/yellow]")
+            console.print(f"PC scan found {len(result.candidates)} more credential(s):")
+            for candidate in result.candidates:
+                console.print(f"  {candidate.provider:<12} {candidate.masked()}  [{candidate.source}]")
+            if Prompt.ask("Import them as 'unverified' accounts?", choices=["y", "n"], default="y") == "y":
+                sm2 = _sessionmaker()
+                async with sm2() as session:
+                    imported = await import_new(session, result)
+                    await session.commit()
+                console.print(f"[green]imported {len(imported)} account(s)[/green]")
+        elif result.notes:
+            for note in result.notes:
+                console.print(f"[yellow]{note}[/yellow]")
         console.print("[green]Done.[/green] Point tools at http://127.0.0.1:8787/v1")
         console.print("Run `aiswap clients` for copy-paste snippets.")
 
@@ -102,13 +124,7 @@ def serve(
     session_factory, settings = asyncio.run(_prepare())
     effective_port = port or settings.port
     state = AppState(session_factory, settings, static_dir=Path(__file__).parent / "static")
-    application = create_app(state)
-
-    if no_jobs:
-        pass  # noqa: PLC0415
-    else:
-
-        from starlette.concurrency import run_until_first_complete  # noqa: PLC0415,F401
+    application = create_app(state, scan_on_start=not no_jobs)
 
     import uvicorn  # noqa: PLC0415
 
@@ -125,6 +141,40 @@ def tray() -> None:
         console.print("[red]tray requires pystray + pillow (installed on Windows builds)[/red]")
         raise typer.Exit(2) from None
     run_tray()
+
+
+@app.command()
+def scan(dry_run: bool = typer.Option(False, "--dry-run", help="list found credentials without importing")) -> None:
+    """Scan the PC for existing AI credentials (env vars, opencode, codex, claude) and import new ones."""
+    from aiswap.discovery import import_new  # noqa: PLC0415
+    from aiswap.discovery import scan as pc_scan  # noqa: PLC0415
+
+    result = pc_scan()
+
+    async def _scan() -> None:
+        if result.notes:
+            for note in result.notes:
+                console.print(f"[yellow]{note}[/yellow]")
+        if not result.candidates:
+            console.print("no importable credentials found on this PC")
+            return
+        console.print(f"found {len(result.candidates)} credential(s):")
+        for candidate in result.candidates:
+            console.print(
+                f"  {candidate.label:<16} {candidate.masked()}  [{candidate.source}]"
+                + (f"  base={candidate.base_url}" if candidate.base_url else "")
+            )
+        if dry_run:
+            return
+        sm = _sessionmaker()
+        async with sm() as session:
+            imported = await import_new(session, result)
+            await session.commit()
+        console.print(
+            f"[green]imported {len(imported)} as 'unverified' — verify + add to pools when ready[/green]"
+        )
+
+    asyncio.run(_scan())
 
 
 accounts_app = typer.Typer(help="manage provider accounts", no_args_is_help=True)
@@ -442,6 +492,12 @@ def clients() -> None:
             "Multica: native via its agents (they point at the gateway)",
         ]:
             console.print(f"  - {line}")
+        console.print("\n[bold]Automatic setup[/bold]")
+        console.print(
+            "  aiswap configure all        # writes Claude Code + opencode + Continue configs (with backups)"
+        )
+        console.print("  aiswap configure vscode     # 30-second manual steps for Cline/Roo/Kilo")
+        console.print("  aiswap scan                 # find + import credentials already on this PC")
     except Exception as exc:  # noqa: BLE001
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(2) from exc
@@ -496,6 +552,70 @@ def update_check() -> None:
             console.print("not published yet — update via git pull + uv sync")
     except Exception:  # noqa: BLE001
         console.print("not published yet — update via git pull + uv sync")
+
+
+configure_app = typer.Typer(help="auto-configure client tools to use the gateway", no_args_is_help=True)
+app.add_typer(configure_app, name="configure")
+
+
+def _pools_for_config() -> list[str]:
+    async def _pools() -> list[str]:
+        sm = _sessionmaker()
+        async with sm() as session:
+            rows = (
+                await session.execute(
+                    select(PoolEntry.group_name).distinct().order_by(PoolEntry.group_name)
+                )
+            ).scalars().all()
+            return list(rows)
+
+    return asyncio.run(_pools())
+
+
+@configure_app.command("claude-code")
+def configure_claude_code() -> None:
+    """Write ANTHROPIC_BASE_URL/AUTH_TOKEN into ~/.claude/settings.json (backup first)."""
+    from aiswap import configure as cfg  # noqa: PLC0415
+
+    console.print(cfg.configure_claude_code(_pools_for_config()))
+
+
+@configure_app.command("opencode")
+def configure_opencode() -> None:
+    """Merge an 'aiswap' provider into opencode.json (backup first); pools become models."""
+    from aiswap import configure as cfg  # noqa: PLC0415
+
+    console.print(cfg.configure_opencode(_pools_for_config()))
+
+
+@configure_app.command("continue")
+def configure_continue() -> None:
+    """Append a managed models block to ~/.continue/config.yaml (backup first)."""
+    from aiswap import configure as cfg  # noqa: PLC0415
+
+    console.print(cfg.configure_continue(_pools_for_config()))
+
+
+@configure_app.command("vscode")
+def configure_vscode() -> None:
+    """Print the 30-second manual setup for Cline/Roo/Kilo (keys live in VS Code secret storage)."""
+    from aiswap import configure as cfg  # noqa: PLC0415
+
+    console.print(cfg.configure_vscode(_pools_for_config()))
+
+
+@configure_app.command("all")
+def configure_all() -> None:
+    """Configure every automatable tool (claude-code, opencode, continue) + print manual steps."""
+    from aiswap import configure as cfg  # noqa: PLC0415
+
+    pools = _pools_for_config()
+    for name in cfg.SAFE_ALL:
+        try:
+            console.print(f"[green]• {cfg.HANDLERS[name](pools)}[/green]")
+        except Exception as exc:  # noqa: BLE001 — one tool failing must not block the rest
+            console.print(f"[red]• {name}: {exc}[/red]")
+    console.print(f"[yellow]• {cfg.HANDLERS['vscode'](pools)}[/yellow]")
 
 
 @app.command()

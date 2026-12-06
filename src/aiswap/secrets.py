@@ -97,3 +97,20 @@ def delete_account_secrets(secret_refs_json: str) -> None:
     refs = json.loads(secret_refs_json)
     for key in refs.values():
         delete_secret(key)
+
+
+PROXY_TOKEN_KEY = "proxy_token"  # noqa: S105 — keyring entry name, not a secret
+
+
+def set_proxy_token(token: str) -> None:
+    """Plaintext proxy token lives in the OS credential store like every other secret;
+    the DB keeps only the hash used for request auth checks."""
+    keyring.set_password(SERVICE, PROXY_TOKEN_KEY, token)
+
+
+def get_proxy_token() -> str | None:
+    return keyring.get_password(SERVICE, PROXY_TOKEN_KEY)
+
+
+def delete_proxy_token() -> None:
+    delete_secret(PROXY_TOKEN_KEY)

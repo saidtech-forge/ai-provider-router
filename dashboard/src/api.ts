@@ -55,9 +55,23 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 const json = (body: unknown): string => JSON.stringify(body)
 
+export interface ScanResult {
+  found: {
+    provider: string
+    label: string
+    masked: string
+    base_url: string | null
+    source: string
+  }[]
+  notes: string[]
+  imported: string[]
+}
+
 export const api = {
   status: () => request<StatusResponse>('/api/status'),
   doctor: () => request<DoctorResponse>('/api/doctor'),
+  scanPc: (dryRun = false) =>
+    request<ScanResult>(`/api/accounts/scan?dry_run=${dryRun}`, { method: 'POST' }),
   accounts: () => request<Account[]>('/api/accounts'),
   createAccount: (body: {
     provider: string

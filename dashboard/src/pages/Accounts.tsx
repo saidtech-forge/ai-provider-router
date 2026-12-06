@@ -239,6 +239,11 @@ export function Accounts() {
 
   const accountsQ = useQuery({ queryKey: ['accounts'], queryFn: api.accounts })
 
+  const scanQ = useMutation({
+    mutationFn: () => api.scanPc(false),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['accounts'] }),
+  })
+
   const patch = useMutation({
     mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) => api.patchAccount(id, { enabled }),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['accounts'] }),
@@ -259,11 +264,41 @@ export function Accounts() {
         title={t('accounts.title')}
         subtitle={t('accounts.subtitle')}
         actions={
-          <button type="button" data-testid="add-account-btn" className={btn} onClick={() => setAdding(true)}>
-            + {t('accounts.add')}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="scan-pc-btn"
+              className={btn}
+              disabled={scanQ.isPending}
+              onClick={() => scanQ.mutate()}
+            >
+              {scanQ.isPending ? '…' : t('accounts.scan')}
+            </button>
+            <button type="button" data-testid="add-account-btn" className={btn} onClick={() => setAdding(true)}>
+              + {t('accounts.add')}
+            </button>
+          </div>
         }
       />
+      {scanQ.data && (
+        <div className="mb-3 rounded border border-[#1e2633] bg-[#0d1420] p-3 text-[12px]">
+          {scanQ.data.found.length === 0 ? (
+            <span data-testid="scan-none">{t('accounts.scan_none')}</span>
+          ) : (
+            <div data-testid="scan-result">
+              <div className="text-[#39d98a]">
+                {t('accounts.scan_imported')}: {scanQ.data.imported.join(', ') || '—'}
+              </div>
+              {scanQ.data.notes.map((n) => (
+                <div key={n} className="text-[#e8b34b]">
+                  {t('accounts.scan_note')}: {n}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      {scanQ.isError && <ErrorBox message={String(scanQ.error)} onRetry={() => scanQ.mutate()} />}
       <Card>
         <table className="w-full text-start text-[13px]">
           <thead>

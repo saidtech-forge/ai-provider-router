@@ -190,6 +190,36 @@ async def add_account(request: Request, body: AccountIn) -> dict[str, Any] | JSO
         return _account_view(account)
 
 
+@router.post("/accounts/scan", response_model=None)
+async def scan_pc(request: Request, dry_run: bool = False) -> dict[str, Any] | JSONResponse:
+    """Scan the PC for existing credentials; imports new ones unless dry_run."""
+    from aiswap.discovery import import_new  # noqa: PLC0415
+    from aiswap.discovery import scan as pc_scan
+
+    state = _state(request)
+    result = pc_scan()
+    async with state.session_factory() as session:
+        if dry_run:
+            imported = []
+        else:
+            imported = await import_new(session, result)
+            await session.commit()
+    return {
+        "found": [
+            {
+                "provider": c.provider,
+                "label": c.label,
+                "masked": c.masked(),
+                "base_url": c.base_url,
+                "source": c.source,
+            }
+            for c in result.candidates
+        ],
+        "notes": result.notes,
+        "imported": [c.label for c in imported],
+    }
+
+
 class AccountPatch(BaseModel):
     label: str | None = None
     enabled: bool | None = None
