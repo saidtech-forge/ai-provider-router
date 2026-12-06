@@ -21,6 +21,7 @@ dependencies = [
     "pystray>=0.19 ; sys_platform == 'win32'",
     "pillow>=11",
     "pyjwt[crypto]>=2.9",
+    "tzdata>=2024.1",
 ]
 
 [project.scripts]

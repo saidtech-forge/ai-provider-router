@@ -247,3 +247,18 @@ async def test_the_normal_login_account_never_receives_a_token(app_client, fake_
     await _connect(client)
     assert (await _chat(client, "sonnet")).status_code == 200
     assert _calls(fake_cli)[-1]["CLAUDE_CODE_OAUTH_TOKEN"] is None
+
+
+async def test_a_weekly_limit_rests_the_account_until_its_stated_reset(app_client, fake_cli):
+    client, sm = app_client
+    created = (await _connect(client)).json()
+    await client.put(
+        "/api/pools/fake-weekly", json={"entries": [{"account_id": created["id"], "position": 1, "preferred": True}]}
+    )
+
+    await _chat(client, "fake-weekly")
+
+    async with sm() as session:
+        cooldown = await session.get(Cooldown, created["id"])
+        assert cooldown.reason == "quota" and cooldown.header_source == "retry-after"
+        assert cooldown.duration_s > 3 * 3600  # far beyond the 30-minute default: rests until the reset

@@ -177,6 +177,20 @@ async def _apply_breach(session: AsyncSession, account: Account, quota: AccountQ
             session.add(entry)
 
 
+def _human(seconds: int) -> str:
+    if seconds >= 86400:
+        return f"{seconds // 86400} d {seconds % 86400 // 3600} h"
+    if seconds >= 3600:
+        return f"{seconds // 3600} h {seconds % 3600 // 60} min"
+    return f"{max(1, seconds // 60)} min"
+
+
+def _until(seconds: int) -> str:
+    from datetime import datetime, timedelta  # noqa: PLC0415
+
+    return (datetime.now().astimezone() + timedelta(seconds=seconds)).strftime("%b %d %H:%M")
+
+
 async def record_failure(
     session: AsyncSession,
     account: Account,
@@ -201,8 +215,8 @@ async def record_failure(
         session,
         "system",
         f"{account.label}: out of balance",
-        f"The provider says this account has no balance or quota left. It rests {duration // 60} min, "
-        "then the next request tries it again. Recharge it and it returns by itself.",
+        f"The provider says this account has no balance or quota left. It rests {_human(duration)} "
+        f"(until about {_until(duration)}), then the next request tries it again. It returns by itself.",
     )
     return duration
 

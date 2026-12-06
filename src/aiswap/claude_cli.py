@@ -121,10 +121,18 @@ def build_args(model: str, system: str) -> list[str]:
     ]
 
 
+def _quota(text: str) -> UpstreamError:
+    """A plan limit. When the message states its reset ('resets Dec 9, 3am (Asia/Riyadh)'), rest until then."""
+    from aiswap.cooldown import seconds_until_reset  # noqa: PLC0415
+
+    seconds = seconds_until_reset(text)
+    return UpstreamError("quota", {"retry-after": str(seconds + 60)} if seconds else {})
+
+
 def _classify(text: str) -> UpstreamError:
     lowered = text.lower()
     if any(marker in lowered for marker in QUOTA_MARKERS):
-        return UpstreamError("quota")
+        return _quota(text)
     if any(marker in lowered for marker in AUTH_MARKERS):
         return UpstreamError("auth")
     return UpstreamError("server_error")
@@ -209,7 +217,7 @@ async def stream_chunks(account: Account, payload: dict[str, Any], settings: Set
                     elif kind == "result":
                         if event.get("is_error") or event.get("subtype") not in (None, "success"):
                             if event.get("api_error_status") == 429:  # plan limit (5-hour or weekly)
-                                raise UpstreamError("quota")
+                                raise _quota(str(event.get("result") or ""))
                             raise _classify(str(event.get("result") or event.get("subtype") or ""))
                         finished = True
                         yield _chunk({}, "stop")
