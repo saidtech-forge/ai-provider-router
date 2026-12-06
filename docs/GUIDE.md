@@ -130,22 +130,27 @@ both the OpenAI and Anthropic protocols, streamed or not, including images and `
 
 ## 5. Point your tools at it — automatically
 
-**One command configures everything it safely can** (backups are written before any change):
+**One command configures what it safely can**, and one undoes it. A backup is written before
+every change, and rollback removes only the gateway's entries, so edits you made in between stay:
 
 ```powershell
-aiswap configure all
+aiswap configure all              # opencode + Continue
+aiswap configure all --rollback   # take them out again
 ```
 
-| What it does | How |
-|---|---|
-| **Claude Code** — automatic | Writes `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN` into `~/.claude/settings.json` `env` block (your existing settings preserved; backup saved) |
-| **opencode** — automatic | Merges an `aiswap` provider into `~/.config/opencode/opencode.json` (`providers.aiswap`, OpenAI-compatible package); every model your accounts list appears as a model (`aiswap/glm-5.3`) |
-| **Continue** — automatic | Appends a managed models block to `~/.continue/config.yaml` |
-| **Cline / Roo / Kilo** — 30 s manual | They store keys in VS Code secret storage (not writable from outside): `aiswap configure vscode` prints the exact steps |
-| **ChatGPT desktop / Claude Desktop chat** | Not possible — their endpoints are hard-wired (honest limitation) |
+| Tool | Configure | Roll back |
+|---|---|---|
+| **OpenCode** | `aiswap configure opencode` adds an `aiswap` provider to your existing `opencode.jsonc` / `opencode.json` (the V1 format, which every OpenCode version reads). Every routable model appears as `aiswap/<model>`; restart OpenCode | `aiswap configure opencode --rollback` |
+| **Claude Code** (CLI and VS Code extension), **per project** | `aiswap configure claude-code --project D:\path\to\project --model glm-5.3` writes `.claude/settings.local.json` and adds it to that project's `.gitignore`; reload the VS Code window, check with `/status` | `aiswap configure claude-code --project D:\path\to\project --rollback` |
+| **Continue** | `aiswap configure continue` appends a managed block to `~/.continue/config.yaml` | `aiswap configure continue --rollback` |
+| **Cline / Roo / Kilo** | Manual (keys live in VS Code secret storage): provider "OpenAI Compatible", base URL `http://127.0.0.1:8787/v1`, your proxy token, any model id. `aiswap configure vscode` prints it | Switch the provider back |
+| **ChatGPT desktop / Claude Desktop chat** | Not possible: their endpoints are hard-wired | — |
 
-Individual commands: `aiswap configure claude-code`, `aiswap configure opencode`,
-`aiswap configure continue`, `aiswap configure vscode`. Re-running is safe (updates in place).
+**Claude Code and your Claude plan.** Claude Code always sends tools, so through the gateway a
+*Claude* model skips your Max plan and uses a paid API key. Use the gateway in Claude Code for
+other models (GLM, Kimi, DeepSeek…); for Claude models leave it unconfigured and it uses Max
+directly. That is why `configure all` skips Claude Code and `claude-code` needs `--project` (or an
+explicit `--global`).
 
 ## 5b. Scan your PC for credentials you already have
 

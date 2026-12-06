@@ -169,9 +169,7 @@ def scan(dry_run: bool = typer.Option(False, "--dry-run", help="list found crede
         async with sm() as session:
             imported = await import_new(session, result)
             await session.commit()
-        console.print(
-            f"[green]imported {len(imported)} as 'unverified' — verify + add to pools when ready[/green]"
-        )
+        console.print(f"[green]imported {len(imported)} as 'unverified' — verify + add to pools when ready[/green]")
 
     asyncio.run(_scan())
 
@@ -239,8 +237,8 @@ def accounts_remove(account_id: int, confirm: bool = typer.Option(True)) -> None
                 return
             secrets.delete_account_secrets(account.secret_refs)
             entries = (
-                await session.execute(select(PoolEntry).where(PoolEntry.account_id == account_id))
-            ).scalars().all()
+                (await session.execute(select(PoolEntry).where(PoolEntry.account_id == account_id))).scalars().all()
+            )
             for entry in entries:
                 await session.delete(entry)
             await session.delete(account)
@@ -319,8 +317,10 @@ def pools_list() -> None:
         sm = _sessionmaker()
         async with sm() as session:
             entries = (
-                await session.execute(select(PoolEntry).order_by(PoolEntry.group_name, PoolEntry.position))
-            ).scalars().all()
+                (await session.execute(select(PoolEntry).order_by(PoolEntry.group_name, PoolEntry.position)))
+                .scalars()
+                .all()
+            )
             accounts = {a.id: a.label for a in (await session.execute(select(Account))).scalars().all()}
             groups: dict[str, list[str]] = {}
             for entry in entries:
@@ -357,10 +357,8 @@ def usage_show(
         sm = _sessionmaker()
         async with sm() as session:
             events = (
-                await session.execute(
-                    select(Notification).limit(5).order_by(Notification.id.desc())
-                )
-            ).scalars().all()
+                (await session.execute(select(Notification).limit(5).order_by(Notification.id.desc()))).scalars().all()
+            )
             from sqlalchemy import func  # noqa: PLC0415
 
             row = await session.execute(
@@ -381,11 +379,7 @@ def usage_show(
                 )
             )
             r = agg.one()
-            swaps = [
-                {"ts": n.ts, "title": n.title, "detail": n.detail}
-                for n in events
-                if n.kind == "swap"
-            ]
+            swaps = [{"ts": n.ts, "title": n.title, "detail": n.detail} for n in events if n.kind == "swap"]
             return {
                 "requests": r[0],
                 "tokens_in": r[1],
@@ -499,7 +493,7 @@ def clients() -> None:
             console.print(f"  - {line}")
         console.print("\n[bold]Automatic setup[/bold]")
         console.print(
-            "  aiswap configure all        # writes Claude Code + opencode + Continue configs (with backups)"
+            "  aiswap configure all        # writes opencode + Continue configs (with backups); --rollback undoes"
         )
         console.print("  aiswap configure vscode     # 30-second manual steps for Cline/Roo/Kilo")
         console.print("  aiswap scan                 # find + import credentials already on this PC")
@@ -575,28 +569,46 @@ def _pools_for_config() -> list[str]:
     return asyncio.run(_models())
 
 
+ROLLBACK_HELP = "remove only the aiswap entries again (a backup is taken first)"
+
+
 @configure_app.command("claude-code")
-def configure_claude_code() -> None:
-    """Write ANTHROPIC_BASE_URL/AUTH_TOKEN into ~/.claude/settings.json (backup first)."""
+def configure_claude_code(
+    project: Path = typer.Option(None, "--project", help="configure only this project folder (recommended)"),  # noqa: B008
+    model: str = typer.Option(None, "--model", help="model id for every Claude Code slot, e.g. glm-5.3"),
+    global_: bool = typer.Option(False, "--global", help="configure ~/.claude/settings.json for all projects"),
+    rollback: bool = typer.Option(False, "--rollback", help=ROLLBACK_HELP),
+) -> None:
+    """Point Claude Code (CLI and VS Code extension) at the gateway, per project, with backup."""
     from aiswap import configure as cfg  # noqa: PLC0415
 
-    console.print(cfg.configure_claude_code(_pools_for_config()))
+    if project is None and not global_:
+        console.print(
+            "[yellow]choose --project <folder> (recommended) or --global. Globally, every Claude Code request "
+            "carries tools, skips a Claude plan and uses a paid API key.[/yellow]"
+        )
+        raise typer.Exit(2)
+    target = project.resolve() if project else None
+    if rollback:
+        console.print(cfg.rollback_claude_code(target))
+        return
+    console.print(cfg.configure_claude_code(_pools_for_config(), target, model))
 
 
 @configure_app.command("opencode")
-def configure_opencode() -> None:
-    """Merge an 'aiswap' provider into opencode.json (backup first); pools become models."""
+def configure_opencode(rollback: bool = typer.Option(False, "--rollback", help=ROLLBACK_HELP)) -> None:
+    """Add an 'aiswap' provider to your OpenCode config (backup first); every routable model is listed."""
     from aiswap import configure as cfg  # noqa: PLC0415
 
-    console.print(cfg.configure_opencode(_pools_for_config()))
+    console.print(cfg.rollback_opencode() if rollback else cfg.configure_opencode(_pools_for_config()))
 
 
 @configure_app.command("continue")
-def configure_continue() -> None:
+def configure_continue(rollback: bool = typer.Option(False, "--rollback", help=ROLLBACK_HELP)) -> None:
     """Append a managed models block to ~/.continue/config.yaml (backup first)."""
     from aiswap import configure as cfg  # noqa: PLC0415
 
-    console.print(cfg.configure_continue(_pools_for_config()))
+    console.print(cfg.rollback_continue() if rollback else cfg.configure_continue(_pools_for_config()))
 
 
 @configure_app.command("vscode")
@@ -608,17 +620,19 @@ def configure_vscode() -> None:
 
 
 @configure_app.command("all")
-def configure_all() -> None:
-    """Configure every automatable tool (claude-code, opencode, continue) + print manual steps."""
+def configure_all(rollback: bool = typer.Option(False, "--rollback", help=ROLLBACK_HELP)) -> None:
+    """Configure opencode and Continue (Claude Code is per project) + print manual steps; or roll back."""
     from aiswap import configure as cfg  # noqa: PLC0415
 
-    pools = _pools_for_config()
+    pools = [] if rollback else _pools_for_config()
     for name in cfg.SAFE_ALL:
         try:
-            console.print(f"[green]• {cfg.HANDLERS[name](pools)}[/green]")
+            result = cfg.ROLLBACKS[name]() if rollback else cfg.HANDLERS[name](pools)
+            console.print(f"[green]• {result}[/green]")
         except Exception as exc:  # noqa: BLE001 — one tool failing must not block the rest
             console.print(f"[red]• {name}: {exc}[/red]")
-    console.print(f"[yellow]• {cfg.HANDLERS['vscode'](pools)}[/yellow]")
+    if not rollback:
+        console.print(f"[yellow]• {cfg.HANDLERS['vscode'](pools)}[/yellow]")
 
 
 @app.command()
@@ -634,8 +648,14 @@ def export(path: Path = typer.Argument(None)) -> None:  # noqa: B008
             by_id = {a.id: a.label for a in accounts}
             return {
                 "accounts": [
-                    {"provider": a.provider, "label": a.label, "kind": a.kind, "state": a.state,
-                     "base_url_override": a.base_url_override, "tos_ack": a.tos_ack}
+                    {
+                        "provider": a.provider,
+                        "label": a.label,
+                        "kind": a.kind,
+                        "state": a.state,
+                        "base_url_override": a.base_url_override,
+                        "tos_ack": a.tos_ack,
+                    }
                     for a in accounts
                 ],
                 "pools": [
