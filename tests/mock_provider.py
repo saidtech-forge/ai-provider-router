@@ -177,6 +177,17 @@ def build_mock_app(models: list[Any] | None = None) -> FastAPI:
     async def models() -> dict[str, Any]:
         return {"object": "list", "data": listed}
 
+    @app.post("/api/show")
+    async def show(request: Request) -> Any:
+        """Ollama's model details: capabilities and context length."""
+        name = (await request.json()).get("model", "")
+        if name.startswith("missing"):
+            return JSONResponse({"error": "model not found"}, status_code=404)
+        if name.startswith("retired"):
+            return JSONResponse({"error": f"{name} was retired on June 16, 2026."}, status_code=410)
+        caps = ["completion", "tools", "thinking"] if "think" in name else ["completion"]
+        return {"capabilities": caps, "model_info": {"general.architecture": "x", "x.context_length": 131072}}
+
     return app
 
 

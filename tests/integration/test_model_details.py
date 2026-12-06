@@ -135,3 +135,51 @@ async def test_a_v1_database_gains_the_new_columns(tmp_path):
     assert {"capabilities", "description", "max_output"} <= columns
     assert version == aiswap_db.SCHEMA_VERSION
     assert kept == [("glm-5.3", "[]", "")]
+
+
+async def test_ollama_models_get_capabilities_from_api_show_and_local_ones_are_free(app_client, monkeypatch):
+    server = MockProvider(models=["qwen-think:8b", "gpt-oss:120b-cloud", "retired-glm:cloud"])
+    server.start()
+    try:
+        client, _sm = app_client
+        monkeypatch.setattr(catalog, "OLLAMA_PORT", server.port)
+        created = await client.post(
+            "/api/accounts",
+            json={"provider": "ollama", "label": "ollama", "base_url_override": f"{server.base_url}/v1"},
+        )
+        assert created.status_code == 201, created.text  # no API key needed for a local server
+        assert created.json()["provider"] == "openai"
+        await client.post("/api/catalog/refresh")
+
+        rows = {r["model_id"]: r for r in (await client.get("/api/catalog")).json()}
+        local, cloud = rows["qwen-think:8b"], rows["gpt-oss:120b-cloud"]
+        assert local["capabilities"] == ["reasoning", "tools"] and local["context_window"] == 131072
+        assert (local["price_in_micros"], local["price_out_micros"]) == (0, 0)
+        assert cloud["price_in_micros"] is None  # Ollama Cloud bills on its side; the gateway does not know the price
+        assert "retired-glm:cloud" not in rows  # Ollama answered 410 Gone: retired, never routed
+        assert "retired-glm:cloud" not in [m["id"] for m in (await client.get("/v1/models")).json()["data"]]
+        assert (
+            await client.post(
+                "/v1/chat/completions", json={"model": "qwen-think:8b", "messages": [{"role": "user", "content": "hi"}]}
+            )
+        ).status_code == 200
+    finally:
+        server.stop()
+
+
+async def test_presets_fill_the_base_url_and_only_local_servers_skip_the_key(app_client):
+    client, _sm = app_client
+
+    groq = await client.post("/api/accounts", json={"provider": "groq", "label": "groq", "api_key": "gsk-test"})
+    assert groq.status_code == 201 and groq.json()["base_url_override"] == "https://api.groq.com/openai/v1"
+    studio = await client.post("/api/accounts", json={"provider": "lmstudio", "label": "studio"})
+    assert studio.status_code == 201 and studio.json()["base_url_override"] == "http://localhost:1234/v1"
+    assert (await client.post("/api/accounts", json={"provider": "groq", "label": "groq-2"})).status_code == 422
+
+
+async def test_providers_list_offers_native_presets_local_servers_and_custom(app_client):
+    client, _sm = app_client
+    items = {p["id"]: p for p in (await client.get("/api/providers")).json()}
+    assert items["anthropic"]["base_url"] is None
+    assert items["ollama"] == {"id": "ollama", "base_url": "http://localhost:11434/v1", "local": True}
+    assert items["groq"]["local"] is False and items["custom"]["base_url"] is None

@@ -243,6 +243,39 @@ def merge_details(listed: dict[str, Any], table: dict[str, Any]) -> dict[str, An
     }
 
 
+OLLAMA_PORT = 11434
+OLLAMA_CAPABILITIES = {"tools": "tools", "thinking": "reasoning", "vision": "vision", "audio": "audio"}
+
+
+def ollama_root(account: Account) -> str | None:
+    """The native API root of an Ollama server (its OpenAI endpoint is <root>/v1), else None."""
+    from urllib.parse import urlparse  # noqa: PLC0415
+
+    url = account.base_url_override or ""
+    parsed = urlparse(url)
+    if parsed.port != OLLAMA_PORT:
+        return None
+    return url.rstrip("/").removesuffix("/v1")
+
+
+async def ollama_details(root: str, model_id: str) -> dict[str, Any] | None:
+    """Capabilities and context length from Ollama's /api/show (e.g. ["completion", "tools", "thinking"]).
+
+    None when Ollama answers 410 Gone: a cloud model it has retired, which still sits in the local list.
+    """
+    async with httpx.AsyncClient(timeout=15) as client:
+        response = await client.post(f"{root}/api/show", json={"model": model_id})
+    if response.status_code == 410:
+        return None
+    if response.status_code != 200:
+        return {}
+    body = response.json()
+    caps = {OLLAMA_CAPABILITIES[c] for c in body.get("capabilities") or [] if c in OLLAMA_CAPABILITIES}
+    info = body.get("model_info") or {}
+    context = next((v for k, v in info.items() if k.endswith(".context_length") and isinstance(v, int)), None)
+    return {"capabilities": caps, "context_window": context, "max_output": None, "description": ""}
+
+
 async def listing_request(account: Account) -> tuple[str, dict[str, str]] | None:
     """Like listing_target, but a subscription login first obtains a fresh access token."""
     if account.kind == "oauth_subscription":
@@ -418,11 +451,22 @@ async def refresh_account(session: AsyncSession, account: Account) -> tuple[int,
     key = catalog_key(account)
     seen: set[str] = set()
     fresh = 0
+    ollama = ollama_root(account)
     for model in _parse_models(response.json()):
         model_id = model["id"]
+        listed = model["details"]
+        if ollama:
+            shown = await ollama_details(ollama, model_id)
+            if shown is None:
+                continue  # retired by Ollama: left out of `seen`, so it is marked retired and never routed
+            listed = {**shown, "description": listed.get("description", "")}
         seen.add(model_id)
         prices = model["prices"] or (None if account.kind == "oauth_subscription" else table_prices(account, model_id))
-        details = merge_details(model["details"], table_details(account, model_id))
+        if ollama:
+            # Local models cost nothing per token; :cloud ones are billed by Ollama at a price the gateway can't
+            # see (LiteLLM lists every ollama/* model as $0, which is wrong for those).
+            prices = dict.fromkeys(PRICE_FIELDS, 0) if "cloud" not in model_id else model["prices"]
+        details = merge_details(listed, table_details(account, model_id))
         if await upsert_entry(session, key, model_id, model["display"], prices, details) == "new":
             fresh += 1
     await mark_missing_retired(session, key, seen)

@@ -39,6 +39,18 @@ export const handlers = [
 
   http.get('*/api/subscriptions', () => ok(subscriptions)),
 
+  http.get('*/api/providers', () =>
+    ok([
+      { id: 'openai', base_url: null, local: false },
+      { id: 'anthropic', base_url: null, local: false },
+      { id: 'gemini', base_url: null, local: false },
+      { id: 'groq', base_url: 'https://api.groq.com/openai/v1', local: false },
+      { id: 'ollama', base_url: 'http://localhost:11434/v1', local: true },
+      { id: 'openrouter', base_url: 'https://openrouter.ai/api/v1', local: false },
+      { id: 'custom', base_url: null, local: false },
+    ]),
+  ),
+
   http.post('*/api/subscriptions/chatgpt/login', async ({ request }) => {
     const body = (await request.json()) as { account_id?: number }
     ;(window.__logins ??= []).push(body)

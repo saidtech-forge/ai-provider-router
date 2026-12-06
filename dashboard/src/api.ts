@@ -87,6 +87,7 @@ export const api = {
     request<ScanResult>(`/api/accounts/scan?dry_run=${dryRun}`, { method: 'POST' }),
   accounts: () => request<Account[]>('/api/accounts'),
   subscriptions: () => request<Subscription[]>('/api/subscriptions'),
+  providers: () => request<{ id: string; base_url: string | null; local: boolean }[]>('/api/providers'),
   chatgptLogin: (accountId?: string) =>
     request<LoginStart>('/api/subscriptions/chatgpt/login', {
       method: 'POST',

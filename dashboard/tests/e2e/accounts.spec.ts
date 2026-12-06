@@ -51,6 +51,25 @@ test('a custom endpoint asks for its base URL and a second account of one provid
   )
 })
 
+test('Ollama is offered as a local preset with its URL filled in and no key needed', async ({ page }) => {
+  await page.goto('/')
+  await page.getByTestId('nav-accounts').click()
+  await page.getByTestId('add-account-btn').click()
+  await expect(page.getByTestId('add-provider').locator('option', { hasText: 'ollama' })).toHaveText('ollama (local, free)')
+
+  await page.getByTestId('add-provider').selectOption('ollama')
+  await expect(page.getByTestId('add-base-url')).toHaveValue('http://localhost:11434/v1')
+  await expect(page.getByTestId('add-account-dialog')).toContainText('needs no key')
+  await page.getByTestId('add-label').fill('my-ollama')
+  await page.getByTestId('add-submit').click()
+
+  const created = (await page.evaluate(() => window.__createdAccounts)) as unknown[]
+  expect(created[0]).toEqual(
+    expect.objectContaining({ provider: 'ollama', label: 'my-ollama', base_url_override: 'http://localhost:11434/v1' }),
+  )
+  expect(created[0]).not.toHaveProperty('api_key')
+})
+
 test('the add dialog is for API keys and points subscriptions to their own panel', async ({ page }) => {
   await page.goto('/')
   await page.getByTestId('nav-accounts').click()

@@ -49,7 +49,14 @@ KNOWN_BASE_URLS: dict[str, str | None] = {
     "opencode-zen": "https://opencode.ai/zen/v1",
     "moonshot": "https://api.moonshot.cn/v1",
     "minimax": "https://api.minimaxi.com/v1",
+    "ollama": "http://localhost:11434/v1",
+    "lmstudio": "http://localhost:1234/v1",
+    "sambanova": "https://api.sambanova.ai/v1",
+    "nvidia": "https://integrate.api.nvidia.com/v1",
 }
+
+# Local servers: no key needed (clients must still send one, which the server ignores).
+LOCAL_PROVIDERS = {"ollama", "lmstudio"}
 
 ENV_VARS: dict[str, str] = {
     "OPENAI_API_KEY": "openai",

@@ -24,8 +24,14 @@ function AddAccountDialog({ onClose }: { onClose: () => void }) {
   const [provider, setProvider] = useState('openai')
   const [label, setLabel] = useState('')
   const [apiKey, setApiKey] = useState('')
-  const [baseUrl, setBaseUrl] = useState('')
+  const [baseUrl, setBaseUrl] = useState<string | null>(null)
   const [error, setError] = useState('')
+  const providersQ = useQuery({ queryKey: ['providers'], queryFn: api.providers })
+  const options = providersQ.data ?? [{ id: 'openai', base_url: null, local: false }]
+  const preset = options.find((p) => p.id === provider)
+  const showUrl = provider === 'custom' || Boolean(preset?.base_url)
+  const urlValue = baseUrl ?? preset?.base_url ?? ''
+  const keyOptional = Boolean(preset?.local)
 
   const create = useMutation({
     mutationFn: () =>
@@ -34,7 +40,7 @@ function AddAccountDialog({ onClose }: { onClose: () => void }) {
         label,
         kind: 'api_key',
         ...(apiKey ? { api_key: apiKey } : {}),
-        ...(provider === 'custom' && baseUrl ? { base_url_override: baseUrl } : {}),
+        ...(showUrl && urlValue ? { base_url_override: urlValue } : {}),
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['accounts'] })
@@ -63,11 +69,15 @@ function AddAccountDialog({ onClose }: { onClose: () => void }) {
             data-testid="add-provider"
             className={inputCls}
             value={provider}
-            onChange={(e) => setProvider(e.target.value)}
+            onChange={(e) => {
+              setProvider(e.target.value)
+              setBaseUrl(null)
+            }}
           >
-            {['openai', 'anthropic', 'gemini', 'openrouter', 'custom'].map((p) => (
-              <option key={p} value={p}>
-                {p}
+            {options.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.id}
+                {p.local ? ` (${t('accounts.local')})` : ''}
               </option>
             ))}
           </select>
@@ -86,7 +96,7 @@ function AddAccountDialog({ onClose }: { onClose: () => void }) {
             autoFocus
           />
         </div>
-        {provider === 'custom' && (
+        {showUrl && (
           <div>
             <label className={labelCls} htmlFor="add-base-url">
               {t('accounts.base_url')}
@@ -97,7 +107,7 @@ function AddAccountDialog({ onClose }: { onClose: () => void }) {
               type="url"
               placeholder="https://api.example.com/v1"
               className={inputCls}
-              value={baseUrl}
+              value={urlValue}
               onChange={(e) => setBaseUrl(e.target.value)}
               required
             />
@@ -107,6 +117,7 @@ function AddAccountDialog({ onClose }: { onClose: () => void }) {
         <div>
           <label className={labelCls} htmlFor="add-api-key">
             {t('accounts.api_key')}
+            {keyOptional ? ` (${t('accounts.key_optional')})` : ''}
           </label>
           <input
             id="add-api-key"
@@ -116,7 +127,9 @@ function AddAccountDialog({ onClose }: { onClose: () => void }) {
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
           />
-          <p className="mt-1 text-[11px] text-dim">{t('accounts.api_key_hint')}</p>
+          <p className="mt-1 text-[11px] text-dim">
+            {keyOptional ? t('accounts.local_hint') : t('accounts.api_key_hint')}
+          </p>
         </div>
         <p className="text-[11px] text-dim">{t('accounts.oauth_note')}</p>
         {error && (

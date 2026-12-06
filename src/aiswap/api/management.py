@@ -32,7 +32,6 @@ from aiswap.proxy.context import guard
 
 router = APIRouter(prefix="/api", dependencies=[Depends(guard)])
 
-OPENROUTER_URL = "https://openrouter.ai/api/v1"
 OPENAI_COMPATIBLE = {"openrouter", "custom"}
 OAUTH_SPIKE_STATUS = "ChatGPT sign-in available; Claude and Gemini plans are not routable (provider terms)"
 
@@ -288,6 +287,20 @@ async def list_accounts(request: Request) -> list[dict[str, Any]]:
     return views
 
 
+@router.get("/providers")
+async def providers() -> list[dict[str, Any]]:
+    """Providers the add-account form offers: native ones, OpenAI-compatible presets and a custom endpoint."""
+    from aiswap.discovery import KNOWN_BASE_URLS, LOCAL_PROVIDERS  # noqa: PLC0415
+
+    native = [{"id": p, "base_url": None, "local": False} for p in ("openai", "anthropic", "gemini")]
+    presets = [
+        {"id": p, "base_url": url, "local": p in LOCAL_PROVIDERS}
+        for p, url in sorted(KNOWN_BASE_URLS.items())
+        if url and p != "opencode-zen"
+    ]
+    return [*native, *presets, {"id": "custom", "base_url": None, "local": False}]
+
+
 @router.post("/accounts", status_code=201, response_model=None)
 async def add_account(request: Request, body: AccountIn) -> dict[str, Any] | JSONResponse:
     state = _state(request)
@@ -299,13 +312,14 @@ async def add_account(request: Request, body: AccountIn) -> dict[str, Any] | JSO
             return JSONResponse(
                 {"detail": "connect a subscription with POST /api/subscriptions/chatgpt/login"}, status_code=422
             )
-        if not body.api_key:
-            return JSONResponse({"detail": "api_key required"}, status_code=422)
+        from aiswap.discovery import KNOWN_BASE_URLS, LOCAL_PROVIDERS  # noqa: PLC0415
+
         provider = {"google": "gemini"}.get(body.provider, body.provider)
-        base_url = body.base_url_override
-        if provider == "openrouter" and not base_url:
-            base_url = OPENROUTER_URL
-        if provider in OPENAI_COMPATIBLE:
+        api_key = body.api_key or ("local" if provider in LOCAL_PROVIDERS else None)  # local servers ignore the key
+        if not api_key:
+            return JSONResponse({"detail": "api_key required"}, status_code=422)
+        base_url = body.base_url_override or KNOWN_BASE_URLS.get(provider)
+        if provider in OPENAI_COMPATIBLE or KNOWN_BASE_URLS.get(provider):
             if not base_url:
                 return JSONResponse({"detail": "base_url_override required for a custom endpoint"}, status_code=422)
             provider = "openai"
@@ -316,7 +330,7 @@ async def add_account(request: Request, body: AccountIn) -> dict[str, Any] | JSO
         await session.flush()
         refs = secrets.refs_for(account.id, ["api_key"])
         account.secret_refs = refs
-        secrets.set_secret(account.id, "api_key", body.api_key)
+        secrets.set_secret(account.id, "api_key", api_key)
         await audit(session, "dashboard", "accounts.add", f"account:{account.id}", body.label)
         await session.commit()
         return _account_view(account)
