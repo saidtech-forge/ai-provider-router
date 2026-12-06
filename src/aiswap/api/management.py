@@ -65,13 +65,10 @@ async def status(request: Request) -> dict[str, Any]:
         accounts = (await session.execute(select(Account))).scalars().all()
         cooldowns = (await session.execute(select(Cooldown))).scalars().all()
         remaining_by_account = {
-            row.account_id: cooldown_mod.remaining_s(row.started_mono, row.duration_s)
-            for row in cooldowns
+            row.account_id: cooldown_mod.remaining_s(row.started_mono, row.duration_s) for row in cooldowns
         }
         reason_by_account = {row.account_id: row.reason for row in cooldowns}
-        sync = (
-            await session.execute(select(CatalogSync).order_by(CatalogSync.id.desc()).limit(1))
-        ).scalars().first()
+        sync = (await session.execute(select(CatalogSync).order_by(CatalogSync.id.desc()).limit(1))).scalars().first()
     return {
         "version": "0.1.0",
         "proxy_up": True,
@@ -109,9 +106,7 @@ async def doctor(request: Request) -> dict[str, Any]:
                 ok, detail = await _provider_check(account)
             except Exception as exc:  # noqa: BLE001
                 ok, detail = False, str(exc)
-            checks.append(
-                {"name": f"account:{account.label}", "ok": ok or detail == PENDING_CHECK, "detail": detail}
-            )
+            checks.append({"name": f"account:{account.label}", "ok": ok or detail == PENDING_CHECK, "detail": detail})
         syncs = (await session.execute(select(CatalogSync).order_by(CatalogSync.id.desc()).limit(200))).scalars().all()
         latest_by_key: dict[str, CatalogSync] = {}
         for sync in syncs:
@@ -142,6 +137,81 @@ async def subscriptions(request: Request) -> list[dict[str, Any]]:
         )
     found = await asyncio.to_thread(subscriptions_mod.detect, providers)
     return [item.as_dict() for item in found]
+
+
+class ClaudeConnectIn(BaseModel):
+    acknowledge_terms: bool = False
+    config_dir: str | None = None  # a second Claude account signed in with CLAUDE_CONFIG_DIR=<dir>
+    oauth_token: str | None = None  # a long-lived profile token printed by `claude setup-token`
+    label: str | None = None
+
+
+def _token_fingerprint(token: str) -> str:
+    import hashlib  # noqa: PLC0415
+
+    return hashlib.sha256(token.encode()).hexdigest()[:16]
+
+
+@router.post("/subscriptions/claude/connect", status_code=201, response_model=None)
+async def claude_connect(request: Request, body: ClaudeConnectIn) -> dict[str, Any] | JSONResponse:
+    """Add a Claude plan account served by the local `claude` CLI. Requires the owner's risk acknowledgement.
+
+    Either the CLI's own sign-in (optionally in its own CLAUDE_CONFIG_DIR) or a saved `claude setup-token`
+    profile token, which the gateway keeps in the OS credential store and hands only to the CLI.
+    """
+    if not body.acknowledge_terms:
+        return JSONResponse(
+            {"detail": "acknowledge_terms must be true: plan logins through a gateway are at your own risk"},
+            status_code=422,
+        )
+    installed, _version = await asyncio.to_thread(subscriptions_mod._cli_version, "claude")
+    if not installed:
+        return JSONResponse(
+            {"detail": "Claude Code is not installed: npm i -g @anthropic-ai/claude-code"}, status_code=422
+        )
+    token = (body.oauth_token or "").strip() or None
+    plan: str | None = None
+    if token:
+        if not token.startswith("sk-ant-oat") or len(token) < 40:
+            return JSONResponse({"detail": "that is not a token from `claude setup-token`"}, status_code=422)
+        identity = {"token_fingerprint": _token_fingerprint(token)}
+    else:
+        logged_in, plan = subscriptions_mod.claude_login(body.config_dir)
+        if not logged_in:
+            hint = f"set CLAUDE_CONFIG_DIR={body.config_dir} and " if body.config_dir else ""
+            return JSONResponse({"detail": f"not signed in: {hint}run `claude` and sign in"}, status_code=422)
+        identity = {"claude_config_dir": body.config_dir} if body.config_dir else {}
+    state = _state(request)
+    async with state.session_factory() as session:
+        existing = (await session.execute(select(Account).where(Account.provider == "claude-cli"))).scalars().all()
+        for other in existing:
+            refs = json.loads(other.secret_refs or "{}")
+            same_token = token is not None and refs.get("token_fingerprint") == identity.get("token_fingerprint")
+            same_login = (
+                token is None and "token_fingerprint" not in refs and refs.get("claude_config_dir") == body.config_dir
+            )
+            if same_token or same_login:
+                return JSONResponse({"detail": "this Claude login is already connected"}, status_code=409)
+        taken = set((await session.execute(select(Account.label))).scalars().all())
+        base = body.label or (f"claude-{plan}" if plan else "claude-token" if token else "claude-plan")
+        label, number = base, 2
+        while label in taken:
+            label, number = f"{base}-{number}", number + 1
+        account = Account(provider="claude-cli", label=label, kind="oauth_subscription", state="active", tos_ack=True)
+        session.add(account)
+        await session.flush()
+        refs_out: dict[str, Any] = dict(identity)
+        if token:
+            refs_out["oauth_access"] = secrets.set_secret(account.id, "oauth_access", token)
+        account.secret_refs = json.dumps(refs_out)
+        await audit(session, "dashboard", "subscriptions.claude.connect", f"account:{account.id}", "terms acknowledged")
+        await session.commit()
+        try:
+            await catalog.refresh_account(session, account)
+            await session.commit()
+        except Exception:  # noqa: BLE001 — usable now; the daily refresh fills the list
+            await session.rollback()
+        return _account_view(account)
 
 
 class ChatGPTLoginIn(BaseModel):
@@ -188,9 +258,7 @@ async def list_accounts(request: Request) -> list[dict[str, Any]]:
     async with state.session_factory() as session:
         await pool_router.expire_cooldowns(session)
         cooldowns = (await session.execute(select(Cooldown))).scalars().all()
-        remaining_by_account = {
-            c.account_id: cooldown_mod.remaining_s(c.started_mono, c.duration_s) for c in cooldowns
-        }
+        remaining_by_account = {c.account_id: cooldown_mod.remaining_s(c.started_mono, c.duration_s) for c in cooldowns}
         reason_by_account = {c.account_id: c.reason for c in cooldowns}
         accounts = (await session.execute(select(Account).order_by(Account.id))).scalars().all()
         quotas = (await session.execute(select(AccountQuota))).scalars().all()
@@ -201,9 +269,7 @@ async def list_accounts(request: Request) -> list[dict[str, Any]]:
             )
         views = []
         for account in accounts:
-            view = _account_view(
-                account, remaining_by_account.get(account.id, 0), reason_by_account.get(account.id)
-            )
+            view = _account_view(account, remaining_by_account.get(account.id, 0), reason_by_account.get(account.id))
             view["quotas"] = quotas_by_account.get(account.id, [])
             views.append(view)
     return views
@@ -213,9 +279,7 @@ async def list_accounts(request: Request) -> list[dict[str, Any]]:
 async def add_account(request: Request, body: AccountIn) -> dict[str, Any] | JSONResponse:
     state = _state(request)
     async with state.session_factory() as session:
-        exists = (
-            await session.execute(select(Account).where(Account.label == body.label))
-        ).scalars().first()
+        exists = (await session.execute(select(Account).where(Account.label == body.label))).scalars().first()
         if exists is not None:
             return JSONResponse({"detail": f"label '{body.label}' already exists"}, status_code=409)
         if body.kind == "oauth_subscription":
@@ -321,9 +385,7 @@ async def delete_account(request: Request, account_id: int, confirm: bool = Fals
         if engine_mod.uses_chatgpt(account):
             await chatgpt.revoke(account)  # end the renewable session at OpenAI before the keys are wiped
         secrets.delete_account_secrets(account.secret_refs)
-        entries = (
-            await session.execute(select(PoolEntry).where(PoolEntry.account_id == account_id))
-        ).scalars().all()
+        entries = (await session.execute(select(PoolEntry).where(PoolEntry.account_id == account_id))).scalars().all()
         for entry in entries:
             await session.delete(entry)
         await session.delete(account)
@@ -338,6 +400,14 @@ PENDING_CHECK = "provider-native check pending for this provider"
 async def _provider_check(account: Account) -> tuple[bool, str]:
     """Reachability check for any account; 401/403 means the credential was rejected."""
     import httpx  # noqa: PLC0415
+
+    if engine_mod.uses_claude_cli(account):
+        from aiswap import claude_cli  # noqa: PLC0415
+
+        if claude_cli.saved_token(account):
+            return True, "profile token stored (checked by the CLI on the next request)"
+        logged_in, _plan = subscriptions_mod.claude_login(claude_cli.config_dir(account))
+        return logged_in, "claude CLI signed in" if logged_in else "run `claude` and sign in again"
 
     try:
         target = await catalog.listing_request(account)
@@ -384,12 +454,12 @@ async def list_pools(request: Request) -> list[dict[str, Any]]:
     state = _state(request)
     async with state.session_factory() as session:
         entries = (
-            await session.execute(select(PoolEntry).order_by(PoolEntry.group_name, PoolEntry.position))
-        ).scalars().all()
+            (await session.execute(select(PoolEntry).order_by(PoolEntry.group_name, PoolEntry.position)))
+            .scalars()
+            .all()
+        )
         accounts = {a.id: a for a in (await session.execute(select(Account))).scalars().all()}
-        models = (
-            await session.execute(select(CatalogEntry).where(CatalogEntry.status != "retired"))
-        ).scalars().all()
+        models = (await session.execute(select(CatalogEntry).where(CatalogEntry.status != "retired"))).scalars().all()
         groups: dict[str, dict[str, Any]] = {}
         for entry in entries:
             account = accounts.get(entry.account_id)
@@ -446,16 +516,12 @@ async def set_pool(request: Request, group: str, body: PoolSet) -> dict[str, Any
     for attempt in range(6):
         try:
             async with state.session_factory() as session:
-                old = (
-                    await session.execute(select(PoolEntry).where(PoolEntry.group_name == group))
-                ).scalars().all()
+                old = (await session.execute(select(PoolEntry).where(PoolEntry.group_name == group))).scalars().all()
                 for entry in old:
                     await session.delete(entry)
                 for position, account_id, preferred in rows:
                     session.add(
-                        PoolEntry(
-                            group_name=group, position=position, account_id=account_id, preferred=preferred
-                        )
+                        PoolEntry(group_name=group, position=position, account_id=account_id, preferred=preferred)
                     )
                 await catalog.mark_mapped(session)
                 await audit(session, "dashboard", "pools.set", f"pool:{group}", json.dumps(body.entries))
@@ -483,20 +549,22 @@ async def pool_from_model(request: Request, body: PoolFromModelIn) -> dict[str, 
                         CatalogEntry.model_id == body.model_id, CatalogEntry.status != "retired"
                     )
                 )
-            ).scalars().all()
+            )
+            .scalars()
+            .all()
         )
         if not listed_by:
             return JSONResponse({"detail": f"'{body.model_id}' is not in the catalog"}, status_code=404)
         exists = (
-            await session.execute(select(PoolEntry).where(PoolEntry.group_name == body.model_id))
-        ).scalars().first()
+            (await session.execute(select(PoolEntry).where(PoolEntry.group_name == body.model_id))).scalars().first()
+        )
         if exists is not None:
             return JSONResponse({"detail": f"pool '{body.model_id}' already exists"}, status_code=409)
         accounts = (
-            await session.execute(
-                select(Account).where(Account.state.not_in(list(pool_router.SKIP_STATES)))
-            )
-        ).scalars().all()
+            (await session.execute(select(Account).where(Account.state.not_in(list(pool_router.SKIP_STATES)))))
+            .scalars()
+            .all()
+        )
         eligible = [account for account in accounts if catalog.catalog_key(account) in listed_by]
         if not eligible:
             return JSONResponse({"detail": f"no enabled account lists '{body.model_id}'"}, status_code=409)
@@ -519,9 +587,7 @@ async def pool_from_model(request: Request, body: PoolFromModelIn) -> dict[str, 
 async def delete_pool(request: Request, group: str) -> dict[str, Any] | JSONResponse:
     state = _state(request)
     async with state.session_factory() as session:
-        old = (
-            await session.execute(select(PoolEntry).where(PoolEntry.group_name == group))
-        ).scalars().all()
+        old = (await session.execute(select(PoolEntry).where(PoolEntry.group_name == group))).scalars().all()
         for entry in old:
             await session.delete(entry)
         await audit(session, "dashboard", "pools.remove", f"pool:{group}")
@@ -599,12 +665,14 @@ async def set_cap(request: Request, account_id: int, body: CapIn) -> dict[str, A
     state = _state(request)
     async with state.session_factory() as session:
         existing = (
-            await session.execute(
-                select(AccountQuota).where(
-                    AccountQuota.account_id == account_id, AccountQuota.kind == body.kind
+            (
+                await session.execute(
+                    select(AccountQuota).where(AccountQuota.account_id == account_id, AccountQuota.kind == body.kind)
                 )
             )
-        ).scalars().first()
+            .scalars()
+            .first()
+        )
         if existing is not None:
             existing.limit_value = body.limit_value
             existing.on_breach = body.on_breach
@@ -685,10 +753,10 @@ async def usage_events(request: Request, limit: int = 50, offset: int = 0) -> di
     async with state.session_factory() as session:
         accounts = {a.id: a.label for a in (await session.execute(select(Account))).scalars().all()}
         events = (
-            await session.execute(
-                select(UsageEvent).order_by(UsageEvent.id.desc()).limit(limit).offset(offset)
-            )
-        ).scalars().all()
+            (await session.execute(select(UsageEvent).order_by(UsageEvent.id.desc()).limit(limit).offset(offset)))
+            .scalars()
+            .all()
+        )
     return {
         "rows": [
             {
@@ -715,8 +783,7 @@ async def notifications(request: Request, unread: bool = False) -> list[dict[str
     async with state.session_factory() as session:
         rows = await list_notifications(session, unread)
     return [
-        {"id": n.id, "ts": n.ts, "kind": n.kind, "title": n.title, "detail": n.detail, "read": n.read}
-        for n in rows
+        {"id": n.id, "ts": n.ts, "kind": n.kind, "title": n.title, "detail": n.detail, "read": n.read} for n in rows
     ]
 
 
@@ -855,18 +922,33 @@ async def export_data(request: Request) -> dict[str, Any]:
         caps = (await session.execute(select(AccountQuota))).scalars().all()
         data = {
             "accounts": [
-                {"provider": a.provider, "label": a.label, "kind": a.kind, "state": a.state,
-                 "secret_refs": {}, "base_url_override": a.base_url_override, "tos_ack": a.tos_ack}
+                {
+                    "provider": a.provider,
+                    "label": a.label,
+                    "kind": a.kind,
+                    "state": a.state,
+                    "secret_refs": {},
+                    "base_url_override": a.base_url_override,
+                    "tos_ack": a.tos_ack,
+                }
                 for a in accounts
             ],
             "pools": [
-                {"group_name": p.group_name, "position": p.position, "account_label":
-                    next(a.label for a in accounts if a.id == p.account_id), "preferred": p.preferred}
+                {
+                    "group_name": p.group_name,
+                    "position": p.position,
+                    "account_label": next(a.label for a in accounts if a.id == p.account_id),
+                    "preferred": p.preferred,
+                }
                 for p in pools
             ],
             "caps": [
-                {"account_label": next(a.label for a in accounts if a.id == c.account_id),
-                 "kind": c.kind, "limit_value": c.limit_value, "on_breach": c.on_breach}
+                {
+                    "account_label": next(a.label for a in accounts if a.id == c.account_id),
+                    "kind": c.kind,
+                    "limit_value": c.limit_value,
+                    "on_breach": c.on_breach,
+                }
                 for c in caps
             ],
             "note": "secrets excluded by design",
@@ -897,7 +979,8 @@ async def import_data(request: Request, body: dict[str, Any]) -> dict[str, Any]:
         for item in body.get("pools", []):
             session.add(
                 PoolEntry(
-                    group_name=item["group_name"], position=item["position"],
+                    group_name=item["group_name"],
+                    position=item["position"],
                     account_id=label_to_id.get(item.get("account_label"), 0),
                     preferred=item.get("preferred", False),
                 )
@@ -905,8 +988,10 @@ async def import_data(request: Request, body: dict[str, Any]) -> dict[str, Any]:
         for item in body.get("caps", []):
             session.add(
                 AccountQuota(
-                    account_id=label_to_id.get(item.get("account_label"), 0), kind=item["kind"],
-                    limit_value=item["limit_value"], on_breach=item["on_breach"],
+                    account_id=label_to_id.get(item.get("account_label"), 0),
+                    kind=item["kind"],
+                    limit_value=item["limit_value"],
+                    on_breach=item["on_breach"],
                 )
             )
         await session.commit()

@@ -60,15 +60,32 @@ test('the add dialog is for API keys and points subscriptions to their own panel
   await expect(page.getByText('connected from the Subscriptions panel')).toBeVisible()
 })
 
-test('subscriptions panel connects ChatGPT and explains why Claude and Gemini are not routable', async ({ page }) => {
+test('Claude plan connects only after the risk is acknowledged', async ({ page }) => {
+  await page.goto('/')
+  await page.getByTestId('nav-accounts').click()
+  await expect(page.getByTestId('sub-status-claude')).toHaveText('ready to connect')
+
+  await page.getByTestId('connect-claude').click()
+  const dialog = page.getByTestId('claude-consent')
+  await expect(dialog).toContainText('at your own risk')
+  await expect(dialog).toContainText('every tool disabled')
+  await expect(page.getByTestId('claude-submit')).toBeDisabled()
+
+  await page.getByTestId('claude-ack').check()
+  await page.getByTestId('claude-submit').click()
+  await expect(dialog).not.toBeVisible()
+  await expect(page.getByTestId('account-row').filter({ hasText: 'claude-max' })).toBeVisible()
+  await expect(page.getByTestId('sub-status-claude')).toHaveText('connected')
+  const sent = (await page.evaluate(() => window.__claudeConnects)) as unknown[]
+  expect(sent).toEqual([{ acknowledge_terms: true }])
+})
+
+test('subscriptions panel connects ChatGPT and explains Gemini', async ({ page }) => {
   await page.goto('/')
   await page.getByTestId('nav-accounts').click()
 
   await expect(page.getByTestId('sub-chatgpt')).toContainText('codex-cli 0.163.0')
   await expect(page.getByTestId('sub-chatgpt')).toContainText('plan: plus')
-  await expect(page.getByTestId('sub-status-claude')).toHaveText('not routable')
-  await expect(page.getByTestId('sub-claude')).toContainText('Add an Anthropic API key')
-  await expect(page.getByTestId('connect-claude')).toHaveCount(0)
   await expect(page.getByTestId('connect-gemini')).toHaveCount(0)
   await expect(page.getByTestId('sub-gemini')).toContainText('npm i -g @google/gemini-cli')
 

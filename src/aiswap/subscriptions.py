@@ -35,7 +35,7 @@ class Subscription:
     logged_in: bool
     plan: str | None
     routable: bool
-    status: str  # connected | ready | blocked | not_supported
+    status: str  # connected | ready | needs_setup | blocked | not_supported
     reason: str
     next_step: str
     install_hint: str
@@ -86,8 +86,17 @@ def _codex_login() -> tuple[bool, str | None]:
     return True, str(plan) if plan else None
 
 
+def claude_login(config_dir: str | None = None) -> tuple[bool, str | None]:
+    base = Path(config_dir) if config_dir else _home() / ".claude"
+    return _claude_login_at(base)
+
+
 def _claude_login() -> tuple[bool, str | None]:
-    data = _read_json(_home() / ".claude" / ".credentials.json")
+    return _claude_login_at(_home() / ".claude")
+
+
+def _claude_login_at(base: Path) -> tuple[bool, str | None]:
+    data = _read_json(base / ".credentials.json")
     oauth = (data or {}).get("claudeAiOauth")
     if not isinstance(oauth, dict) or not oauth.get("accessToken"):
         return False, None
@@ -137,6 +146,15 @@ def detect(connected_providers: set[str] | None = None) -> list[Subscription]:
 
     installed, version = _cli_version("claude")
     logged_in, plan = _claude_login()
+    claude_connected = "claude-cli" in connected
+    if claude_connected:
+        claude_status, claude_next = "connected", "Add another Claude account (separate CLAUDE_CONFIG_DIR)"
+    elif not installed:
+        claude_status, claude_next = "needs_setup", "Install Claude Code, then run `claude` and sign in"
+    elif not logged_in:
+        claude_status, claude_next = "needs_setup", "Run `claude` in a terminal and sign in with your plan"
+    else:
+        claude_status, claude_next = "ready", "Connect Claude (requires acknowledging the terms risk)"
     result.append(
         Subscription(
             id="claude",
@@ -146,13 +164,14 @@ def detect(connected_providers: set[str] | None = None) -> list[Subscription]:
             cli_version=version,
             logged_in=logged_in,
             plan=plan,
-            routable=False,
-            status="not_supported",
-            reason="Anthropic does not permit routing requests through Claude plan credentials in other "
-            "tools and enforces it, so the gateway does not use this login. Claude Code keeps working "
-            "directly with your plan.",
-            next_step="Add an Anthropic API key (Accounts → Add) to route Claude models here",
-            install_hint="" if installed else "Optional: npm i -g @anthropic-ai/claude-code",
+            routable=True,
+            status=claude_status,
+            reason="The gateway runs your real `claude` CLI for each request, with all of its tools "
+            "disabled, so it never touches your login tokens or files. Anthropic does not support "
+            "using plan logins through gateways: this is at your own risk, including possible account "
+            "suspension. Requests that use tools (agents) go to an API-key account instead.",
+            next_step=claude_next,
+            install_hint="" if installed else "npm i -g @anthropic-ai/claude-code",
         )
     )
 

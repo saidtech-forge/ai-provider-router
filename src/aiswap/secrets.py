@@ -96,7 +96,8 @@ def refs_for(account_id: int, fields: list[str]) -> str:
 def delete_account_secrets(secret_refs_json: str) -> None:
     refs = json.loads(secret_refs_json)
     for key in refs.values():
-        delete_secret(key)
+        if isinstance(key, str) and key.startswith("account:"):  # other values are settings, not secrets
+            delete_secret(key)
 
 
 PROXY_TOKEN_KEY = "proxy_token"  # noqa: S105 — keyring entry name, not a secret

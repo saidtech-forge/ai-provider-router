@@ -22,6 +22,7 @@ declare global {
     __capsPuts?: unknown[]
     __createdAccounts?: unknown[]
     __logins?: unknown[]
+    __claudeConnects?: unknown[]
     __verifyCalls?: string[]
     __deletedAccounts?: string[]
   }
@@ -42,6 +43,26 @@ export const handlers = [
     const body = (await request.json()) as { account_id?: number }
     ;(window.__logins ??= []).push(body)
     return ok({ attempt_id: 'attempt-1', authorize_url: 'about:blank' })
+  }),
+
+  http.post('*/api/subscriptions/claude/connect', async ({ request }) => {
+    const body = (await request.json()) as { acknowledge_terms?: boolean; config_dir?: string }
+    ;(window.__claudeConnects ??= []).push(body)
+    if (!body.acknowledge_terms) return HttpResponse.json({ detail: 'acknowledge_terms must be true' }, { status: 422 })
+    const account: Account = {
+      id: `acct-${String(accounts.length + 1).padStart(2, '0')}`,
+      provider: 'claude-cli',
+      label: 'claude-max',
+      kind: 'oauth_subscription',
+      state: 'active',
+      disabled_reason: null,
+      tos_ack: true,
+      quotas: [],
+    }
+    accounts.push(account)
+    const claude = subscriptions.find((s) => s.id === 'claude')
+    if (claude) claude.status = 'connected'
+    return ok(account, 201)
   }),
 
   http.get('*/api/subscriptions/chatgpt/login/:id', () =>

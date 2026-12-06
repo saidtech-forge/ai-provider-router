@@ -92,6 +92,7 @@ def listed_prices(item: dict[str, Any]) -> dict[str, int | None] | None:
         }
     pricing = item.get("pricing")
     if isinstance(pricing, dict) and "prompt" in pricing and "completion" in pricing:
+
         def per_token(value: Any) -> int | None:
             if value is None:
                 return None
@@ -221,10 +222,14 @@ async def mark_mapped(session: AsyncSession) -> int:
     if not groups:
         return 0
     rows = (
-        await session.execute(
-            select(CatalogEntry).where(CatalogEntry.status == "new", CatalogEntry.model_id.in_(groups))
+        (
+            await session.execute(
+                select(CatalogEntry).where(CatalogEntry.status == "new", CatalogEntry.model_id.in_(groups))
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     for entry in rows:
         entry.status = "known"
     await session.flush()
@@ -241,8 +246,37 @@ async def routable_models(session: AsyncSession) -> list[tuple[str, str]]:
     return sorted(names.items())
 
 
+async def _refresh_claude_cli(session: AsyncSession, account: Account) -> tuple[int, str]:
+    """The CLI has no model list: it takes its aliases plus every Claude model an Anthropic
+    API-key account lists (the plan serves the same model family)."""
+    from aiswap.claude_cli import ALIASES  # noqa: PLC0415
+
+    anthropic_keys = {
+        catalog_key(a)
+        for a in (await session.execute(select(Account).where(Account.provider == "anthropic"))).scalars().all()
+    }
+    listed = (
+        await session.execute(
+            select(CatalogEntry.model_id, CatalogEntry.display_name).where(
+                CatalogEntry.provider.in_(anthropic_keys), CatalogEntry.status != "retired"
+            )
+        )
+    ).all()
+    models = {alias: f"Claude {alias} (latest)" for alias in ALIASES}
+    models.update({model_id: display for model_id, display in listed if model_id.startswith("claude")})
+    key = catalog_key(account)
+    fresh = 0
+    for model_id, display in models.items():
+        if await upsert_entry(session, key, model_id, display) == "new":
+            fresh += 1
+    await mark_missing_retired(session, key, set(models))
+    return fresh, f"{len(models)} models"
+
+
 async def refresh_account(session: AsyncSession, account: Account) -> tuple[int, str]:
     """Refresh one account's model list under its catalog key. Raises CatalogFetchError."""
+    if account.provider == "claude-cli":
+        return await _refresh_claude_cli(session, account)
     target = await listing_request(account)
     if target is None:
         raise CatalogFetchError("no model listing available for this provider yet")
@@ -300,7 +334,8 @@ async def refresh_all(session: AsyncSession) -> list[dict[str, Any]]:
     accounts = (await session.execute(select(Account))).scalars().all()
     await adopt_legacy_rows(session, list(accounts))
     results: list[dict[str, Any]] = []
-    for account in accounts:
+    # Claude plan accounts copy the Anthropic accounts' fresh list, so they go last.
+    for account in sorted(accounts, key=lambda a: a.provider == "claude-cli"):
         key = catalog_key(account)
         try:
             fresh, detail = await refresh_account(session, account)

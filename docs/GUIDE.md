@@ -59,11 +59,23 @@ aiswap accounts list
     **sign in again**. ChatGPT usage counts against your plan's limits (Plus has a shared 5-hour
     limit), costs show as `$0` because the plan is flat, and when the plan limit is hit the
     gateway moves on to your other accounts and tries it again later.
-  - **Claude Pro/Max and Gemini (Google account) are not routed.** Anthropic's terms do not allow
-    routing requests through Claude plan credentials in other tools and they enforce it; Google's
-    terms call it a violation that can suspend the account. The panel says so and names the safe
-    path: add an Anthropic or Gemini **API key** as an account. Claude Code and Gemini CLI keep
-    working directly with your plan; the gateway never touches those logins.
+  - **Claude Pro/Max plan, at your own risk.** Anthropic does not support plan logins through a
+    gateway, and your Claude account could be limited or suspended. If you accept that, click
+    **connect Claude** and tick the acknowledgement. How it works and what it costs:
+    - Each request runs your **real `claude` CLI** with **every tool disabled**, one turn, no
+      saved session, in an empty folder, and without your personal `CLAUDE.md`. The gateway never
+      reads your login and never calls Anthropic's API with it.
+    - **Requests that use tools (agents) skip the plan** and go to your API-key account, because a
+      CLI run cannot hand tool calls back. Plain chat and completions use the plan.
+    - Each request takes **about 10 seconds** and carries about **8,000 tokens** of Claude Code's
+      own context against your plan's limits. Cost shows `$0` (flat plan). When the plan limit is
+      hit, the account rests and the gateway moves on to your other accounts.
+    - **Extra Claude accounts:** run `claude setup-token`, sign in with that account, and paste
+      the token in the connect dialog. It lasts a year, is saved in Windows Credential Manager and
+      is only given to the CLI. Your normal Claude Code login is never touched.
+    - Claude Code itself keeps using your plan directly; it does not need the gateway.
+  - **Gemini (Google account) is not routed.** Google's terms call using Gemini CLI sign-in from
+    other software a violation that can suspend the account. Add a Gemini **API key** instead.
 
 ## 4. Models — automatic routing
 
@@ -212,7 +224,8 @@ the CLI follows the saved locale.
 - No telemetry, ever.
 - **Provider respect:** official API shapes, standard headers, strict rate-limit compliance.
   Swaps are local — no other provider ever sees them. A ChatGPT plan connects only through
-  OpenAI's sanctioned sign-in; Claude and Gemini plan logins are deliberately not used.
+  OpenAI's sanctioned sign-in; a Claude plan is used only through your own `claude` CLI after you
+  acknowledge the risk; Gemini plan logins are never used.
 - `aiswap doctor` verifies database, keyring, accounts and catalog freshness.
 
 ## 11. Troubleshooting

@@ -49,6 +49,20 @@ export const en = {
   'subs.status_connected': 'connected',
   'subs.status_ready': 'ready to connect',
   'subs.status_blocked': 'blocked by OpenAI',
+  'subs.status_needs_setup': 'needs setup',
+  'subs.claude_connect': 'connect Claude',
+  'subs.claude_again': 'add another Claude login',
+  'subs.claude_title': 'Connect your Claude plan',
+  'subs.claude_risk':
+    'Anthropic does not support using Pro/Max plan logins through a gateway. Using it this way is at your own risk and can lead to your Claude account being limited or suspended.',
+  'subs.claude_safety':
+    'How it works: each request runs your own claude CLI with every tool disabled, one turn, no saved session, in an empty folder. The gateway never reads your login. Requests that use tools go to an API-key account.',
+  'subs.claude_token': 'Profile token (optional, recommended for extra accounts)',
+  'subs.claude_token_hint':
+    'Run `claude setup-token` in a terminal, sign in with the account you want, and paste the token here. It lasts a year, is saved in Windows Credential Manager, and is only handed to the claude CLI. Leave empty to use your current login.',
+  'subs.claude_dir': 'Claude config folder (optional)',
+  'subs.claude_dir_hint': 'Leave empty for your normal login. For a second account, sign in once with CLAUDE_CONFIG_DIR set to a folder and enter it here.',
+  'subs.claude_ack': 'I understand the risk to my Claude account and want to use my plan through aiswap.',
   'subs.blocked_button': 'unavailable until OpenAI fixes it',
   'subs.status_not_supported': 'not routable',
   'subs.connect': 'connect ChatGPT',
@@ -272,6 +286,20 @@ export const ar: Record<MsgKey, string> = {
   'subs.status_connected': 'مربوط',
   'subs.status_ready': 'جاهز للربط',
   'subs.status_blocked': 'محجوب من OpenAI',
+  'subs.status_needs_setup': 'يحتاج إعدادًا',
+  'subs.claude_connect': 'اربط Claude',
+  'subs.claude_again': 'أضف تسجيل دخول Claude آخر',
+  'subs.claude_title': 'اربط اشتراك Claude',
+  'subs.claude_risk':
+    'لا تدعم Anthropic استخدام اشتراكات Pro/Max عبر بوابة. هذا الاستخدام على مسؤوليتك وقد يؤدي إلى تقييد حساب Claude أو إيقافه.',
+  'subs.claude_safety':
+    'طريقة العمل: كل طلب يشغّل أداة claude الخاصة بك مع تعطيل جميع الأدوات، دورة واحدة، دون حفظ الجلسة، وفي مجلد فارغ. البوابة لا تقرأ بيانات دخولك. الطلبات التي تستخدم أدوات تذهب إلى حساب بمفتاح API.',
+  'subs.claude_token': 'رمز الملف الشخصي (اختياري، يُنصح به للحسابات الإضافية)',
+  'subs.claude_token_hint':
+    'شغّل `claude setup-token` في الطرفية، وسجّل الدخول بالحساب المطلوب، ثم الصق الرمز هنا. صالح لمدة سنة، ويُحفظ في مدير بيانات اعتماد Windows، ولا يُسلَّم إلا لأداة claude. اتركه فارغًا لاستخدام تسجيل دخولك الحالي.',
+  'subs.claude_dir': 'مجلد إعدادات Claude (اختياري)',
+  'subs.claude_dir_hint': 'اتركه فارغًا لتسجيل دخولك العادي. لحساب ثانٍ، سجّل الدخول مرة مع ضبط CLAUDE_CONFIG_DIR على مجلد ثم أدخله هنا.',
+  'subs.claude_ack': 'أفهم المخاطرة على حساب Claude وأريد استخدام اشتراكي عبر aiswap.',
   'subs.blocked_button': 'غير متاح حتى تصلحه OpenAI',
   'subs.status_not_supported': 'غير قابل للتوجيه',
   'subs.connect': 'اربط ChatGPT',

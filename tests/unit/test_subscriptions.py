@@ -29,7 +29,8 @@ def test_nothing_installed_nothing_signed_in(monkeypatch, tmp_path):
     assert all(not item.cli_installed and not item.logged_in for item in found.values())
     assert found["chatgpt"].routable and found["chatgpt"].status == "blocked"
     assert "npm i -g @openai/codex" in found["chatgpt"].install_hint
-    assert not found["claude"].routable and found["claude"].status == "not_supported"
+    assert found["claude"].routable and found["claude"].status == "needs_setup"
+    assert "npm i -g @anthropic-ai/claude-code" in found["claude"].install_hint
     assert not found["gemini"].routable and found["gemini"].status == "not_supported"
 
 

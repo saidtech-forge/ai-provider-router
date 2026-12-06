@@ -167,6 +167,7 @@ function SubscriptionsPanel() {
   const t = useT()
   const subsQ = useQuery({ queryKey: ['subscriptions'], queryFn: api.subscriptions })
   const login = useChatGPTLogin()
+  const [consenting, setConsenting] = useState(false)
 
   if (subsQ.isLoading) return <Loading />
   if (subsQ.isError) return <ErrorBox message={String(subsQ.error)} onRetry={() => subsQ.refetch()} />
@@ -196,7 +197,16 @@ function SubscriptionsPanel() {
               </p>
               <p className="mt-2 text-[12px] text-muted">{s.reason}</p>
               {s.install_hint && <p className="mt-1 text-[11px] text-dim">{s.install_hint}</p>}
-              {s.routable ? (
+              {s.id === 'claude' && (s.status === 'ready' || s.status === 'connected') ? (
+                <button
+                  type="button"
+                  data-testid="connect-claude"
+                  className={`${btn} mt-2`}
+                  onClick={() => setConsenting(true)}
+                >
+                  {s.status === 'connected' ? t('subs.claude_again') : t('subs.claude_connect')}
+                </button>
+              ) : s.id !== 'claude' && s.routable ? (
                 <button
                   type="button"
                   data-testid={`connect-${s.id}`}
@@ -211,7 +221,9 @@ function SubscriptionsPanel() {
                       : t('subs.connect')}
                 </button>
               ) : (
-                <p className="mt-2 text-[12px] text-fg">{s.next_step}</p>
+                <p data-testid={`next-${s.id}`} className="mt-2 text-[12px] text-fg">
+                  {s.next_step}
+                </p>
               )}
             </div>
           ))}
@@ -235,7 +247,89 @@ function SubscriptionsPanel() {
           </p>
         )}
       </div>
+      {consenting && <ClaudeConsentDialog onClose={() => setConsenting(false)} />}
     </Card>
+  )
+}
+
+function ClaudeConsentDialog({ onClose }: { onClose: () => void }) {
+  const t = useT()
+  const qc = useQueryClient()
+  const [ack, setAck] = useState(false)
+  const [configDir, setConfigDir] = useState('')
+  const [token, setToken] = useState('')
+  const connect = useMutation({
+    mutationFn: () =>
+      api.claudeConnect({
+        acknowledge_terms: ack,
+        ...(token ? { oauth_token: token } : configDir ? { config_dir: configDir } : {}),
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['accounts'] })
+      void qc.invalidateQueries({ queryKey: ['subscriptions'] })
+      void qc.invalidateQueries({ queryKey: ['catalog'] })
+      onClose()
+    },
+  })
+  return (
+    <Dialog title={t('subs.claude_title')} onClose={onClose} testId="claude-consent">
+      <form
+        className="space-y-3"
+        onSubmit={(e) => {
+          e.preventDefault()
+          connect.mutate()
+        }}
+      >
+        <p className="border border-amber/40 bg-amber/5 p-2 text-[12px] text-amber">{t('subs.claude_risk')}</p>
+        <p className="text-[12px] text-muted">{t('subs.claude_safety')}</p>
+        <div>
+          <label className={labelCls} htmlFor="claude-token">
+            {t('subs.claude_token')}
+          </label>
+          <input
+            id="claude-token"
+            data-testid="claude-token"
+            type="password"
+            className={inputCls}
+            placeholder="sk-ant-oat01-…"
+            value={token}
+            onChange={(e) => setToken(e.target.value)}
+          />
+          <p className="mt-1 text-[11px] text-dim">{t('subs.claude_token_hint')}</p>
+        </div>
+        <div>
+          <label className={labelCls} htmlFor="claude-config-dir">
+            {t('subs.claude_dir')}
+          </label>
+          <input
+            id="claude-config-dir"
+            data-testid="claude-config-dir"
+            className={inputCls}
+            placeholder="C:\\Users\\you\\.claude-work"
+            value={configDir}
+            onChange={(e) => setConfigDir(e.target.value)}
+          />
+          <p className="mt-1 text-[11px] text-dim">{t('subs.claude_dir_hint')}</p>
+        </div>
+        <label className="flex items-start gap-2 text-[12px] text-fg">
+          <input type="checkbox" data-testid="claude-ack" checked={ack} onChange={(e) => setAck(e.target.checked)} />
+          {t('subs.claude_ack')}
+        </label>
+        {connect.isError && (
+          <p role="alert" className="text-red">
+            {t('common.action_failed')}: {String(connect.error)}
+          </p>
+        )}
+        <div className="flex justify-end gap-2">
+          <button type="button" className={btn} onClick={onClose}>
+            {t('common.cancel')}
+          </button>
+          <button type="submit" data-testid="claude-submit" className={btn} disabled={!ack || connect.isPending}>
+            {t('subs.claude_connect')}
+          </button>
+        </div>
+      </form>
+    </Dialog>
   )
 }
 

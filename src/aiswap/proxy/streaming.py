@@ -62,6 +62,8 @@ class ChainRunner:
     async def _api_key_for(self, session: AsyncSession, account: Account) -> str | None:
         import json as _json  # noqa: PLC0415
 
+        if engine.uses_claude_cli(account):
+            return "claude-cli"  # the CLI holds its own login; nothing to read here
         if engine.uses_chatgpt(account):
             from aiswap import chatgpt  # noqa: PLC0415
             from aiswap.notifier import notify  # noqa: PLC0415

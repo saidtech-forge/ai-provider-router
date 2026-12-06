@@ -25,6 +25,10 @@ def uses_chatgpt(account: Account) -> bool:
     return account.kind == "oauth_subscription" and account.provider == "chatgpt"
 
 
+def uses_claude_cli(account: Account) -> bool:
+    return account.kind == "oauth_subscription" and account.provider == "claude-cli"
+
+
 def resolve_served_model(account: Account, requested_model: str) -> str:
     """LiteLLM model id for the account. Custom base URLs speak raw OpenAI-compatible names."""
     if account.base_url_override:
@@ -157,6 +161,11 @@ async def open_stream(
 
         iterator = await chatgpt.open_stream(api_key, payload, settings)
         return StreamHandle(account=account, served_model=resolve_served_model(account, ""), iterator=iterator)
+    if uses_claude_cli(account):
+        from aiswap import claude_cli  # noqa: PLC0415
+
+        iterator = await claude_cli.open_stream(account, payload, settings)
+        return StreamHandle(account=account, served_model=resolve_served_model(account, ""), iterator=iterator)
     kwargs = _call_kwargs(account, api_key, payload, settings)
     kwargs["stream"] = True
     kwargs["stream_options"] = {"include_usage": True}
@@ -227,6 +236,10 @@ async def complete_non_stream(
         from aiswap import chatgpt  # noqa: PLC0415
 
         response = await chatgpt.complete(api_key, payload, settings)
+    elif uses_claude_cli(account):
+        from aiswap import claude_cli  # noqa: PLC0415
+
+        response = await claude_cli.complete(account, payload, settings)
     else:
         kwargs = _call_kwargs(account, api_key, payload, settings)
         try:

@@ -92,6 +92,8 @@ export const api = {
       method: 'POST',
       body: json(accountId ? { account_id: Number(accountId) } : {}),
     }),
+  claudeConnect: (body: { acknowledge_terms: boolean; config_dir?: string; oauth_token?: string }) =>
+    request<Account>('/api/subscriptions/claude/connect', { method: 'POST', body: json(body) }),
   chatgptLoginStatus: (attemptId: string) =>
     request<LoginStatus>(`/api/subscriptions/chatgpt/login/${attemptId}`),
   createAccount: (body: {
