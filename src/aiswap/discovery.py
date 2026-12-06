@@ -142,7 +142,7 @@ def _scan_opencode(notes: list[str]) -> list[Candidate]:
             continue
         if entry.get("type") not in {"api", "api_key"}:
             notes.append(
-                f"opencode:{provider} is {entry.get('type', '?')} — subscription logins gated (v0.2)"
+                f"opencode:{provider} is {entry.get('type', '?')} — subscription logins planned for v0.2"
             )
             continue
         key = entry.get("key")
@@ -179,7 +179,9 @@ def _scan_codex(notes: list[str]) -> list[Candidate]:
             )
         ]
     if data.get("tokens"):
-        notes.append("codex: ChatGPT subscription login found — OAuth spike pending (v0.2), not imported")
+        notes.append(
+            "codex: ChatGPT subscription login detected — planned for v0.2 (OAuth spike)"
+        )
     return []
 
 
@@ -194,7 +196,7 @@ def _scan_claude(notes: list[str]) -> list[Candidate]:
     if isinstance(data.get("claudeAiOauth"), dict) and data["claudeAiOauth"].get("accessToken"):
         tier = data["claudeAiOauth"].get("rateLimitTier", "")
         notes.append(
-            f"claude: Claude AI subscription login found (tier: {tier}) — OAuth spike pending (v0.2)"
+            f"claude: Claude AI subscription login detected (tier: {tier}) — planned for v0.2 (OAuth spike)"
         )
     return []
 

@@ -29,7 +29,7 @@ from aiswap.proxy.context import guard
 
 router = APIRouter(prefix="/api", dependencies=[Depends(guard)])
 
-OAUTH_SPIKE_STATUS = "unsupported (spike pending — v0.2)"
+OAUTH_SPIKE_STATUS = "planned for v0.2 (OAuth feasibility spike)"
 
 
 def _state(request: Request) -> Any:

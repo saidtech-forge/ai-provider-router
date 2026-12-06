@@ -284,18 +284,28 @@ export function Accounts() {
         <div className="mb-3 rounded border border-[#1e2633] bg-[#0d1420] p-3 text-[12px]">
           {scanQ.data.found.length === 0 ? (
             <span data-testid="scan-none">{t('accounts.scan_none')}</span>
+          ) : scanQ.data.imported.length === 0 ? (
+            <span data-testid="scan-already" className="text-[#39d98a]">
+              {t('accounts.scan_already')}
+            </span>
           ) : (
             <div data-testid="scan-result">
               <div className="text-[#39d98a]">
-                {t('accounts.scan_imported')}: {scanQ.data.imported.join(', ') || '—'}
+                {t('accounts.scan_imported')}: {scanQ.data.imported.join(', ')}
               </div>
               {scanQ.data.notes.map((n) => (
-                <div key={n} className="text-[#e8b34b]">
+                <div key={n} className="text-[#8aa2b8]">
                   {t('accounts.scan_note')}: {n}
                 </div>
               ))}
             </div>
           )}
+          {scanQ.data.imported.length > 0 &&
+            scanQ.data.notes.map((n) => (
+              <div key={n} className="text-[#8aa2b8]">
+                {t('accounts.scan_note')}: {n}
+              </div>
+            ))}
         </div>
       )}
       {scanQ.isError && <ErrorBox message={String(scanQ.error)} onRetry={() => scanQ.mutate()} />}
