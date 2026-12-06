@@ -14,8 +14,14 @@ import type {
 
 const TOKEN_KEY = 'aiswap_token'
 
+/** Token injected by the gateway into the served SPA (loopback); localStorage overrides. */
+function bootToken(): string {
+  const injected = (window as unknown as { __AISWAP_TOKEN__?: string }).__AISWAP_TOKEN__
+  return typeof injected === 'string' ? injected : ''
+}
+
 export function getToken(): string {
-  return localStorage.getItem(TOKEN_KEY) ?? ''
+  return localStorage.getItem(TOKEN_KEY) || bootToken()
 }
 
 export function setToken(token: string): void {

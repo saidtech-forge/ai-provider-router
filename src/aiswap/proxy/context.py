@@ -18,12 +18,28 @@ LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
 
 class AppState:
     def __init__(
-        self, session_factory: Any, settings: Settings, static_dir: Path | None
+        self,
+        session_factory: Any,
+        settings: Settings,
+        static_dir: Path | None,
+        spa_token_fn: Any = None,
     ) -> None:
         self.session_factory = session_factory
         self.settings = settings
         self.static_dir = static_dir
         self.jobs: list[Any] = []
+        self._spa_token_fn = spa_token_fn
+
+    def spa_token(self) -> str | None:
+        """Plaintext proxy token for dashboard auto-auth (loopback-served pages only)."""
+        if self._spa_token_fn is not None:
+            return self._spa_token_fn()
+        try:
+            from aiswap import secrets  # noqa: PLC0415
+
+            return secrets.get_proxy_token()
+        except Exception:  # noqa: BLE001 — dashboard must render even if keyring hiccups
+            return None
 
 
 def hash_token(token: str) -> str:

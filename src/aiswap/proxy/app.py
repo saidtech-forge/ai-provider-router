@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import FastAPI, Request
+import json
+
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -11,34 +13,33 @@ from aiswap.proxy.context import AppState, GatewayAuthError
 from aiswap.proxy.streaming import GatewayError
 
 
+def _spa_response(state: AppState, asset_path: str | None) -> Response:
+    """Serve the SPA; inject the loopback proxy token so the dashboard never needs a paste.
+
+    Reachable only from loopback with an approved Host header — the same trust boundary
+    as the dashboard itself; other Windows users or remote hosts cannot reach it.
+    """
+    if state.static_dir is None or not (state.static_dir / "index.html").exists():
+        return JSONResponse({"detail": "dashboard not built"}, status_code=404)
+    if asset_path:
+        target = (state.static_dir / asset_path).resolve()
+        try:
+            target.relative_to(state.static_dir.resolve())
+        except ValueError:
+            return JSONResponse({"detail": "forbidden"}, status_code=403)
+        if target.is_file():
+            return FileResponse(target)
+        return JSONResponse({"detail": "not found"}, status_code=404)
+    html = (state.static_dir / "index.html").read_text(encoding="utf-8")
+    token = state.spa_token() or ""
+    injection = f'<script>window.__AISWAP_TOKEN__={json.dumps(token)}</script>'
+    html = html.replace("<head>", "<head>\n    " + injection, 1)
+    return Response(html, media_type="text/html")
+
+
 def create_app(state: AppState, scan_on_start: bool = False) -> FastAPI:
     app = FastAPI(title="aiswap", version="0.1.0", docs_url=None, redoc_url=None)
     app.state.gateway = state
-
-    if scan_on_start:
-        from aiswap.discovery import import_new  # noqa: PLC0415
-        from aiswap.discovery import scan as pc_scan
-        from aiswap.notifier import notify  # noqa: PLC0415
-
-        async def _startup_scan() -> None:
-            result = pc_scan()
-            async with state.session_factory() as session:
-                imported = await import_new(session, result)
-                await session.commit()
-                if imported:
-                    await notify(
-                        session,
-                        kind="system",
-                        title=f"PC scan: imported {len(imported)} credential(s)",
-                        detail=", ".join(sorted({c.provider for c in imported})),
-                    )
-                    await session.commit()
-
-        from starlette.concurrency import run_in_threadpool  # noqa: PLC0415,F401
-
-        @app.on_event("startup")
-        async def _run_scan() -> None:
-            await _startup_scan()
 
     @app.exception_handler(GatewayError)
     async def _gateway_error(_request: Request, exc: GatewayError) -> JSONResponse:
@@ -64,13 +65,16 @@ def create_app(state: AppState, scan_on_start: bool = False) -> FastAPI:
     async def healthz() -> dict[str, bool]:
         return {"ok": True}
 
-    if state.static_dir is not None and (state.static_dir / "index.html").exists():
-        app.mount("/", StaticFiles(directory=str(state.static_dir), html=True), name="spa")
+    assets_dir = state.static_dir / "assets" if state.static_dir else None
+    if assets_dir and assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="spa-assets")
+
+    @app.get("/", include_in_schema=False, response_model=None)
+    async def spa_index() -> Response:
+        return _spa_response(state, None)
 
     @app.get("/{full_path:path}", include_in_schema=False, response_model=None)
-    async def spa_fallback(full_path: str) -> FileResponse | JSONResponse:
-        if state.static_dir and (state.static_dir / "index.html").exists():
-            return FileResponse(state.static_dir / "index.html")
-        return JSONResponse({"detail": "dashboard not built"}, status_code=404)
+    async def spa_fallback(full_path: str) -> Response:
+        return _spa_response(state, full_path or None)
 
     return app
