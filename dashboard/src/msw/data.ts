@@ -294,6 +294,7 @@ const listed = (
   model_id: string,
   price_in_micros: number | null = null,
   price_out_micros: number | null = null,
+  extra: Partial<CatalogModel> = {},
 ): CatalogModel => ({
   provider,
   model_id,
@@ -301,14 +302,22 @@ const listed = (
   status: 'new',
   price_in_micros,
   price_out_micros,
+  capabilities: [],
+  description: '',
+  context_window: null,
+  ...extra,
 })
 
 export const catalog: CatalogModel[] = [
-  listed('google', 'gemini-3-flash'),
-  listed('anthropic', 'claude-sonnet-4-6', 3_000_000, 15_000_000),
-  listed('openai', 'gpt-5.2-mini', 0, 0),
-  listed('zai', 'glm-5.3', 560_000, 1_760_000),
-  listed('zai-coding-plan', 'glm-5.3', 560_000, 1_760_000),
+  listed('google', 'gemini-3-flash', null, null, { capabilities: ['reasoning', 'vision'], context_window: 1_048_576 }),
+  listed('anthropic', 'claude-sonnet-4-6', 3_000_000, 15_000_000, {
+    capabilities: ['reasoning', 'tools', 'vision', 'pdf'],
+    context_window: 1_000_000,
+    description: 'Fast Claude model for everyday coding, agents, and knowledge work',
+  }),
+  listed('openai', 'gpt-5.2-mini', 0, 0, { capabilities: ['tools'], context_window: 128_000 }),
+  listed('zai', 'glm-5.3', 560_000, 1_760_000, { capabilities: ['reasoning', 'tools'], context_window: 200_000 }),
+  listed('zai-coding-plan', 'glm-5.3', 560_000, 1_760_000, { capabilities: ['reasoning', 'tools'], context_window: 200_000 }),
 ]
 
 export const caps: Record<string, { kind: string; limit_value: number; on_breach: string }> = {

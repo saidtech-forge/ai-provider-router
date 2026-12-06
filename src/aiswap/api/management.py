@@ -889,6 +889,10 @@ async def list_catalog(request: Request, status: str | None = None) -> list[dict
             "status": e.status,
             "price_in_micros": e.price_in_micros,
             "price_out_micros": e.price_out_micros,
+            "context_window": e.context_window,
+            "max_output": e.max_output,
+            "capabilities": json.loads(e.capabilities or "[]"),
+            "description": e.description,
         }
         for e in rows
     ]

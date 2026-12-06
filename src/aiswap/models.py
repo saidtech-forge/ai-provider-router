@@ -119,6 +119,9 @@ class CatalogEntry(Base):
     cache_read_price_micros: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cache_write_price_micros: Mapped[int | None] = mapped_column(Integer, nullable=True)
     context_window: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_output: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    capabilities: Mapped[str] = mapped_column(String, nullable=False, default="[]")  # JSON list
+    description: Mapped[str] = mapped_column(String, nullable=False, default="")
     first_seen: Mapped[str] = mapped_column(String(40), nullable=False, default=iso_now)
     last_seen: Mapped[str] = mapped_column(String(40), nullable=False, default=iso_now)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="known")

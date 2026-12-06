@@ -135,6 +135,114 @@ def table_prices(account: Account, model_id: str) -> dict[str, int | None] | Non
     return None
 
 
+CAPABILITY_ORDER = ("reasoning", "tools", "vision", "pdf", "structured", "web_search", "audio")
+
+
+def _supported(node: Any) -> bool:
+    return isinstance(node, dict) and bool(node.get("supported"))
+
+
+def listed_details(item: dict[str, Any]) -> dict[str, Any]:
+    """Capabilities, limits and description a provider states in its own model listing.
+
+    Handles OpenCode (capabilities.{tools,reasoning}.supported, modalities, limit, description),
+    Anthropic (capabilities.{thinking,effort,image_input,pdf_input,structured_outputs}, max_input_tokens,
+    max_tokens), Gemini (thinking, inputTokenLimit, outputTokenLimit, description) and OpenRouter
+    (supported_parameters, architecture.input_modalities, context_length, description).
+    """
+    caps: set[str] = set()
+    raw = item.get("capabilities")
+    if isinstance(raw, dict):
+        if _supported(raw.get("reasoning")) or _supported(raw.get("thinking")) or _supported(raw.get("effort")):
+            caps.add("reasoning")
+        if _supported(raw.get("tools")) or _supported(raw.get("tool_use")) or _supported(raw.get("server_tools")):
+            caps.add("tools")
+        if _supported(raw.get("image_input")) or _supported(raw.get("vision")):
+            caps.add("vision")
+        if _supported(raw.get("pdf_input")):
+            caps.add("pdf")
+        if _supported(raw.get("structured_outputs")):
+            caps.add("structured")
+    if item.get("thinking") is True:
+        caps.add("reasoning")
+    params = item.get("supported_parameters")
+    if isinstance(params, list):
+        if "tools" in params:
+            caps.add("tools")
+        if "reasoning" in params or "include_reasoning" in params:
+            caps.add("reasoning")
+        if "structured_outputs" in params or "response_format" in params:
+            caps.add("structured")
+    modalities = item.get("modalities") or {}
+    inputs = list(modalities.get("input") or []) if isinstance(modalities, dict) else []
+    architecture = item.get("architecture") or {}
+    if isinstance(architecture, dict):
+        inputs += list(architecture.get("input_modalities") or [])
+    if any(str(kind).startswith("image") for kind in inputs):
+        caps.add("vision")
+    if any("pdf" in str(kind) or kind == "file" for kind in inputs):
+        caps.add("pdf")
+    if any(str(kind).startswith("audio") for kind in inputs):
+        caps.add("audio")
+    limit: dict[str, Any] = item["limit"] if isinstance(item.get("limit"), dict) else {}
+    context = (
+        limit.get("context")
+        or item.get("max_input_tokens")
+        or item.get("inputTokenLimit")
+        or item.get("context_length")
+    )
+    output = limit.get("output") or item.get("max_tokens") or item.get("outputTokenLimit")
+    top_provider: dict[str, Any] = item["top_provider"] if isinstance(item.get("top_provider"), dict) else {}
+    output = output or top_provider.get("max_completion_tokens")
+    return {
+        "capabilities": caps,
+        "context_window": int(context) if isinstance(context, int | float) else None,
+        "max_output": int(output) if isinstance(output, int | float) else None,
+        "description": str(item.get("description") or "")[:300],
+    }
+
+
+def _table_entry(account: Account, model_id: str) -> dict[str, Any] | None:
+    import litellm  # noqa: PLC0415
+
+    for prefix in ["", f"{account.label}/", f"{account.provider}/", f"{account.label.split('-')[0]}/"]:
+        entry = litellm.model_cost.get(f"{prefix}{model_id}")
+        if entry:
+            return dict(entry)
+    return None
+
+
+def table_details(account: Account, model_id: str) -> dict[str, Any]:
+    """Fallback capabilities and limits from LiteLLM's model table (supports_reasoning, …)."""
+    entry = _table_entry(account, model_id) or {}
+    flags = {
+        "reasoning": "supports_reasoning",
+        "tools": "supports_function_calling",
+        "vision": "supports_vision",
+        "pdf": "supports_pdf_input",
+        "structured": "supports_response_schema",
+        "web_search": "supports_web_search",
+        "audio": "supports_audio_input",
+    }
+    return {
+        "capabilities": {name for name, key in flags.items() if entry.get(key)},
+        "context_window": entry.get("max_input_tokens"),
+        "max_output": entry.get("max_output_tokens"),
+        "description": "",
+    }
+
+
+def merge_details(listed: dict[str, Any], table: dict[str, Any]) -> dict[str, Any]:
+    """The provider's own statement wins; the table only fills what the listing leaves out."""
+    caps = set(listed.get("capabilities") or set()) | set(table.get("capabilities") or set())
+    return {
+        "capabilities": json.dumps([c for c in CAPABILITY_ORDER if c in caps]),
+        "context_window": listed.get("context_window") or table.get("context_window"),
+        "max_output": listed.get("max_output") or table.get("max_output"),
+        "description": listed.get("description") or "",
+    }
+
+
 async def listing_request(account: Account) -> tuple[str, dict[str, str]] | None:
     """Like listing_target, but a subscription login first obtains a fresh access token."""
     if account.kind == "oauth_subscription":
@@ -154,7 +262,7 @@ def _parse_models(payload: Any) -> list[dict[str, Any]]:
     parsed: list[dict[str, Any]] = []
     for item in items:
         if isinstance(item, str):
-            parsed.append({"id": item, "display": "", "prices": None})
+            parsed.append({"id": item, "display": "", "prices": None, "details": {}})
         elif isinstance(item, dict):
             if item.get("visibility") not in (None, "list"):
                 continue  # ChatGPT's list also carries hidden models
@@ -163,7 +271,14 @@ def _parse_models(payload: Any) -> list[dict[str, Any]]:
                 display = item.get("display_name") or item.get("displayName") or item.get("name") or ""
                 if display == model_id or display.startswith("models/"):
                     display = ""
-                parsed.append({"id": str(model_id), "display": str(display), "prices": listed_prices(item)})
+                parsed.append(
+                    {
+                        "id": str(model_id),
+                        "display": str(display),
+                        "prices": listed_prices(item),
+                        "details": listed_details(item),
+                    }
+                )
     return parsed
 
 
@@ -177,14 +292,16 @@ async def upsert_entry(
     model_id: str,
     display_name: str = "",
     prices: dict[str, int | None] | None = None,
+    details: dict[str, Any] | None = None,
 ) -> str:
     """Insert or touch a row; returns 'new' only when the row was created."""
+    fields = {**(prices or {}), **(details or {})}
     entry = await session.get(CatalogEntry, (provider, model_id))
     if entry is not None:
         if entry.status == "retired":
             entry.status = "known"
         entry.last_seen = iso_now()
-        for field, value in (prices or {}).items():
+        for field, value in fields.items():
             setattr(entry, field, value)
         session.add(entry)
         await session.flush()
@@ -197,7 +314,7 @@ async def upsert_entry(
             status="new",
             first_seen=iso_now(),
             last_seen=iso_now(),
-            **(prices or {}),
+            **fields,
         )
     )
     await session.flush()
@@ -256,18 +373,31 @@ async def _refresh_claude_cli(session: AsyncSession, account: Account) -> tuple[
         for a in (await session.execute(select(Account).where(Account.provider == "anthropic"))).scalars().all()
     }
     listed = (
-        await session.execute(
-            select(CatalogEntry.model_id, CatalogEntry.display_name).where(
-                CatalogEntry.provider.in_(anthropic_keys), CatalogEntry.status != "retired"
+        (
+            await session.execute(
+                select(CatalogEntry).where(CatalogEntry.provider.in_(anthropic_keys), CatalogEntry.status != "retired")
             )
         )
-    ).all()
-    models = {alias: f"Claude {alias} (latest)" for alias in ALIASES}
-    models.update({model_id: display for model_id, display in listed if model_id.startswith("claude")})
+        .scalars()
+        .all()
+    )
+    alias_details = merge_details({"capabilities": {"reasoning", "vision", "pdf"}}, {})
+    models: dict[str, tuple[str, dict[str, Any]]] = {
+        alias: (f"Claude {alias} (latest)", alias_details) for alias in ALIASES
+    }
+    for row in listed:
+        if row.model_id.startswith("claude"):
+            details = {
+                "capabilities": row.capabilities,
+                "context_window": row.context_window,
+                "max_output": row.max_output,
+                "description": row.description,
+            }
+            models[row.model_id] = (row.display_name, details)
     key = catalog_key(account)
     fresh = 0
-    for model_id, display in models.items():
-        if await upsert_entry(session, key, model_id, display) == "new":
+    for model_id, (display, details) in models.items():
+        if await upsert_entry(session, key, model_id, display, None, details) == "new":
             fresh += 1
     await mark_missing_retired(session, key, set(models))
     return fresh, f"{len(models)} models"
@@ -292,7 +422,8 @@ async def refresh_account(session: AsyncSession, account: Account) -> tuple[int,
         model_id = model["id"]
         seen.add(model_id)
         prices = model["prices"] or (None if account.kind == "oauth_subscription" else table_prices(account, model_id))
-        if await upsert_entry(session, key, model_id, model["display"], prices) == "new":
+        details = merge_details(model["details"], table_details(account, model_id))
+        if await upsert_entry(session, key, model_id, model["display"], prices, details) == "new":
             fresh += 1
     await mark_missing_retired(session, key, seen)
     return fresh, f"{len(seen)} model{'s' if len(seen) != 1 else ''}"
@@ -322,7 +453,10 @@ async def adopt_legacy_rows(session: AsyncSession, accounts: list[Account]) -> i
                     status=row.status,
                     first_seen=row.first_seen,
                     last_seen=row.last_seen,
-                    **{field: getattr(row, field) for field in (*PRICE_FIELDS, "context_window")},
+                    **{
+                        field: getattr(row, field)
+                        for field in (*PRICE_FIELDS, "context_window", "max_output", "capabilities", "description")
+                    },
                 )
             )
             copied += 1

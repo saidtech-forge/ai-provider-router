@@ -9,7 +9,16 @@ from platformdirs import user_data_dir
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+
+# Columns added after v1. create_all() builds new tables with them; older databases get them here.
+_ADDED_COLUMNS: dict[int, list[tuple[str, str, str]]] = {
+    2: [
+        ("catalog", "capabilities", "TEXT NOT NULL DEFAULT '[]'"),
+        ("catalog", "description", "TEXT NOT NULL DEFAULT ''"),
+        ("catalog", "max_output", "INTEGER"),
+    ],
+}
 
 _engine: AsyncEngine | None = None
 _sessionmaker: async_sessionmaker | None = None
@@ -53,12 +62,17 @@ async def init_db(engine: AsyncEngine) -> None:
         row = await conn.execute(text("SELECT version FROM schema_version"))
         current = row.scalar()
         if current is None:
-            await conn.execute(
-                text("INSERT INTO schema_version VALUES (:v)"), {"v": SCHEMA_VERSION}
-            )
+            await conn.execute(text("INSERT INTO schema_version VALUES (:v)"), {"v": SCHEMA_VERSION})
         elif int(current) > SCHEMA_VERSION:
             msg = f"database schema v{current} is newer than app schema v{SCHEMA_VERSION}"
             raise RuntimeError(msg)
+        else:
+            for version in range(int(current) + 1, SCHEMA_VERSION + 1):
+                for table, column, definition in _ADDED_COLUMNS.get(version, []):
+                    existing = {row[1] for row in (await conn.execute(text(f"PRAGMA table_info({table})"))).all()}
+                    if column not in existing:
+                        await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {definition}"))
+            await conn.execute(text("UPDATE schema_version SET version = :v"), {"v": SCHEMA_VERSION})
 
 
 def get_engine() -> AsyncEngine:

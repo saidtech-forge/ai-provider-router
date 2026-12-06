@@ -180,6 +180,10 @@ export interface CatalogModel {
   status: 'new' | 'known' | 'retired'
   price_in_micros: number | null
   price_out_micros: number | null
+  context_window?: number | null
+  max_output?: number | null
+  capabilities?: string[]
+  description?: string
 }
 
 export interface ClientsResponse {
