@@ -14,6 +14,8 @@ import {
   StateBadge,
 } from '../components/ui'
 import { useT } from '../i18n'
+import { formatDuration, formatUntil } from '../lib/format'
+import { useUI } from '../store'
 import type { Account, Quota } from '../types'
 
 function AddAccountDialog({ onClose }: { onClose: () => void }) {
@@ -462,6 +464,7 @@ function DeleteDialog({ account, onClose }: { account: Account; onClose: () => v
 
 export function Accounts() {
   const t = useT()
+  const locale = useUI((s) => s.locale)
   const qc = useQueryClient()
   const [adding, setAdding] = useState(false)
   const [capsFor, setCapsFor] = useState<Account | null>(null)
@@ -570,8 +573,13 @@ export function Accounts() {
                   <StateBadge state={a.state} />
                   {a.cooldown_reason && (
                     <div data-testid={`resting-${a.id}`} className="mt-1 text-[11px] text-amber">
-                      {t(cooldownKey(a.cooldown_reason))} · {Math.max(1, Math.ceil((a.cooldown_remaining_s ?? 0) / 60))}{' '}
-                      {t('common.min')}
+                      {t(cooldownKey(a.cooldown_reason))} · {formatDuration(a.cooldown_remaining_s ?? 0)}
+                      {a.cooldown_until && (
+                        <span data-testid={`resting-until-${a.id}`} className="text-muted">
+                          {' '}
+                          · {t('cooldown.until')} {formatUntil(a.cooldown_until, locale)}
+                        </span>
+                      )}
                     </div>
                   )}
                   {!a.cooldown_reason && a.state === 'disabled' && a.disabled_reason && (

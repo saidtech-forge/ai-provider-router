@@ -60,6 +60,12 @@ async def test_account_without_balance_rests_then_comes_back(app_client, session
     assert accounts["acc-broke"]["cooldown_reason"] == "quota"
     assert accounts["acc-broke"]["cooldown_remaining_s"] > 1000
     assert accounts["acc-good"]["cooldown_reason"] is None
+    until = datetime.fromisoformat(accounts["acc-broke"]["cooldown_until"])
+    expected = datetime.now(UTC) + timedelta(seconds=accounts["acc-broke"]["cooldown_remaining_s"])
+    assert abs((until - expected).total_seconds()) < 5
+    assert accounts["acc-good"]["cooldown_until"] is None
+    status_cooldowns = (await client.get("/api/status")).json()["cooldowns"]
+    assert status_cooldowns[0]["until"] is not None
 
     # while it rests it is not attempted again
     assert (await _chat(client)).status_code == 200

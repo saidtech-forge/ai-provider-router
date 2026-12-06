@@ -46,11 +46,13 @@ export interface AccountSummary {
   disabled_reason: string | null
   cooldown_reason?: string | null
   cooldown_remaining_s?: number
+  cooldown_until?: string | null
 }
 
 export interface Cooldown {
   account_id: string
   remaining_s: number
+  until?: string | null
   reason: string
 }
 

@@ -3,20 +3,24 @@ import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { Card, ErrorBox, Loading, PageHeader, PassFailBadge, StateBadge } from '../components/ui'
 import { useT } from '../i18n'
-import { formatDuration, formatTimestamp } from '../lib/format'
+import { formatDuration, formatTimestamp, formatUntil } from '../lib/format'
 import { useUI } from '../store'
 
 function CooldownRow({
   accountId,
   initial,
+  until,
   reason,
   labels,
 }: {
   accountId: string
   initial: number
+  until?: string | null
   reason: string
   labels: Map<string, string>
 }) {
+  const t = useT()
+  const locale = useUI((s) => s.locale)
   const [remaining, setRemaining] = useState(initial)
   useEffect(() => {
     const id = setInterval(() => setRemaining((r) => Math.max(0, r - 1)), 1000)
@@ -30,6 +34,11 @@ function CooldownRow({
         <span data-testid="cooldown-remaining" className="text-amber">
           {formatDuration(remaining)}
         </span>
+        {until && (
+          <span data-testid="cooldown-until" className="text-muted">
+            {t('cooldown.until')} {formatUntil(until, locale)}
+          </span>
+        )}
       </span>
     </li>
   )
@@ -116,6 +125,7 @@ export function Status() {
                   key={c.account_id}
                   accountId={c.account_id}
                   initial={c.remaining_s}
+                  until={c.until}
                   reason={c.reason}
                   labels={labels}
                 />

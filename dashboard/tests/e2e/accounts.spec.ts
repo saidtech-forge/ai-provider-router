@@ -132,11 +132,24 @@ test('caps offer only kinds the gateway enforces and spend is sent as micro-doll
   ])
 })
 
+test.describe('rest periods', () => {
+  test.use({ timezoneId: 'Asia/Riyadh' })
+
+  test('a resting account shows the countdown and the date and time it returns', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('nav-status').click()
+    await expect(page.getByTestId('cooldown-remaining')).toContainText('2d 9h')
+    await expect(page.getByTestId('cooldown-until')).toHaveText('until Dec 9, 3:01 AM')
+    await page.getByTestId('nav-accounts').click()
+    await expect(page.getByTestId('resting-acct-02')).toContainText('2d 9h 38m')
+    await expect(page.getByTestId('resting-until-acct-02')).toContainText('until Dec 9, 3:01 AM')
+  })
+})
+
 test('an account out of balance says so, shows the wait and offers retry now', async ({ page }) => {
   await page.goto('/')
   await page.getByTestId('nav-accounts').click()
   await expect(page.getByTestId('resting-acct-02')).toContainText('out of balance')
-  await expect(page.getByTestId('resting-acct-02')).toContainText('25 min')
   await expect(page.getByTestId('retry-acct-02')).toBeVisible()
   await expect(page.getByTestId('retry-acct-01')).toHaveCount(0)
 })

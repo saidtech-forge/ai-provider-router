@@ -73,6 +73,7 @@ export const en = {
   'subs.reconnect': 'sign in again',
 
   'common.min': 'min',
+  'cooldown.until': 'until',
   'cooldown.quota': 'out of balance — retries by itself',
   'cooldown.rate_limit': 'rate limited — returns soon',
   'cooldown.timeout': 'timed out — returns soon',
@@ -310,6 +311,7 @@ export const ar: Record<MsgKey, string> = {
   'subs.reconnect': 'سجّل الدخول مجددًا',
 
   'common.min': 'د',
+  'cooldown.until': 'حتى',
   'cooldown.quota': 'الرصيد منتهٍ — يعيد المحاولة تلقائيًا',
   'cooldown.rate_limit': 'تجاوز الحد — يعود قريبًا',
   'cooldown.timeout': 'انتهت المهلة — يعود قريبًا',

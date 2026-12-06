@@ -41,9 +41,17 @@ def _state(request: Request) -> Any:
     return request.app.state.gateway
 
 
+def _until_iso(remaining_s: int) -> str | None:
+    """Wall-clock end of a rest period (UTC ISO), so the dashboard can show the date and time."""
+    from datetime import UTC, datetime, timedelta  # noqa: PLC0415
+
+    return (datetime.now(UTC) + timedelta(seconds=remaining_s)).isoformat(timespec="seconds") if remaining_s else None
+
+
 def _account_view(account: Account, remaining: int = 0, cooldown_reason: str | None = None) -> dict[str, Any]:
     return {
         "cooldown_reason": cooldown_reason if remaining else None,
+        "cooldown_until": _until_iso(remaining),
         "id": account.id,
         "provider": account.provider,
         "display_provider": catalog.display_provider(account),
@@ -77,7 +85,12 @@ async def status(request: Request) -> dict[str, Any]:
             _account_view(a, remaining_by_account.get(a.id, 0), reason_by_account.get(a.id)) for a in accounts
         ],
         "cooldowns": [
-            {"account_id": c.account_id, "remaining_s": remaining_by_account.get(c.account_id, 0), "reason": c.reason}
+            {
+                "account_id": c.account_id,
+                "remaining_s": remaining_by_account.get(c.account_id, 0),
+                "until": _until_iso(remaining_by_account.get(c.account_id, 0)),
+                "reason": c.reason,
+            }
             for c in cooldowns
         ],
         "catalog_freshness": sync.ran_at if sync else None,

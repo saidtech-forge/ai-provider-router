@@ -93,7 +93,8 @@ export const accounts: Account[] = [
     state: 'cooling',
     disabled_reason: null,
     cooldown_reason: 'quota',
-    cooldown_remaining_s: 1500,
+    cooldown_remaining_s: 207_480,
+    cooldown_until: '2026-12-09T00:01:00+00:00',
     tos_ack: false,
     quotas: [{ kind: 'rpm', limit_value: 500, on_breach: 'disable' }],
   },
@@ -109,7 +110,9 @@ export const accounts: Account[] = [
   },
 ]
 
-export const cooldowns = [{ account_id: 'acct-02', remaining_s: 47, reason: 'rate_limited (429)' }]
+export const cooldowns = [
+  { account_id: 'acct-02', remaining_s: 207_480, until: '2026-12-09T00:01:00+00:00', reason: 'quota' },
+]
 
 export const pools: Pool[] = [
   {
