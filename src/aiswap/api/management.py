@@ -29,6 +29,8 @@ from aiswap.proxy.context import guard
 
 router = APIRouter(prefix="/api", dependencies=[Depends(guard)])
 
+OPENROUTER_URL = "https://openrouter.ai/api/v1"
+OPENAI_COMPATIBLE = {"openrouter", "custom"}
 OAUTH_SPIKE_STATUS = "planned for v0.2 (OAuth feasibility spike)"
 
 
@@ -41,7 +43,7 @@ def _account_view(account: Account, remaining: int = 0, cooldown_reason: str | N
         "cooldown_reason": cooldown_reason if remaining else None,
         "id": account.id,
         "provider": account.provider,
-        "display_provider": catalog.catalog_key(account),
+        "display_provider": catalog.display_provider(account),
         "label": account.label,
         "kind": account.kind,
         "state": account.state,
@@ -175,9 +177,17 @@ async def add_account(request: Request, body: AccountIn) -> dict[str, Any] | JSO
             )
         if not body.api_key:
             return JSONResponse({"detail": "api_key required"}, status_code=422)
-        account = Account(provider=body.provider, label=body.label, kind="api_key", state="unverified")
-        if body.base_url_override:
-            account.base_url_override = body.base_url_override
+        provider = {"google": "gemini"}.get(body.provider, body.provider)
+        base_url = body.base_url_override
+        if provider == "openrouter" and not base_url:
+            base_url = OPENROUTER_URL
+        if provider in OPENAI_COMPATIBLE:
+            if not base_url:
+                return JSONResponse({"detail": "base_url_override required for a custom endpoint"}, status_code=422)
+            provider = "openai"
+        account = Account(provider=provider, label=body.label, kind="api_key", state="unverified")
+        if base_url:
+            account.base_url_override = base_url.rstrip("/")
         session.add(account)
         await session.flush()
         refs = secrets.refs_for(account.id, ["api_key"])
@@ -339,7 +349,8 @@ async def list_pools(request: Request) -> list[dict[str, Any]]:
                     "preferred": entry.preferred,
                     "label": account.label if account else "?",
                     "provider": account.provider if account else "?",
-                    "display_provider": catalog.catalog_key(account) if account else "?",
+                    "display_provider": catalog.display_provider(account) if account else "?",
+                    "catalog_key": catalog.catalog_key(account) if account else "?",
                     "state": account.state if account else "?",
                 }
             )
@@ -348,7 +359,7 @@ async def list_pools(request: Request) -> list[dict[str, Any]]:
         providers_by_model.setdefault(model.model_id, set()).add(model.provider)
     result: list[dict[str, Any]] = []
     for group in groups.values():
-        keys = {entry["display_provider"] for entry in group["entries"]}
+        keys = {entry["catalog_key"] for entry in group["entries"]}
         suggestions: list[dict[str, Any]] = sorted(
             (
                 {"model_id": model_id, "providers": sorted(providers)}

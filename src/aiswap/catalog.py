@@ -1,9 +1,9 @@
 """Model catalog: per-account model lists, refresh job, new/known/retired status (FR-011, FR-015).
 
-Rows are keyed by `catalog_key(account)`: the account label for custom endpoints, the
-provider otherwise. Several accounts can share one routing protocol (e.g. all
-OpenAI-compatible) while serving different models, so keying by routing provider alone
-merges their lists and makes each refresh retire the other accounts' models.
+Rows are keyed by `catalog_key(account)`, the account label. Several accounts can share one
+provider or routing protocol while serving different models (two Anthropic keys on different
+tiers, several OpenAI-compatible endpoints), so keying by provider merges their lists and
+makes each refresh retire the other accounts' models.
 """
 
 from __future__ import annotations
@@ -41,6 +41,12 @@ NATIVE_MODELS: dict[str, dict[str, Any]] = {
 
 
 def catalog_key(account: Account) -> str:
+    """One catalogue per account: two keys of the same provider can list different models."""
+    return account.label
+
+
+def display_provider(account: Account) -> str:
+    """What the owner calls the provider: the endpoint's label for custom endpoints, else the provider."""
     return account.label if account.base_url_override else account.provider
 
 
@@ -247,8 +253,41 @@ async def refresh_account(session: AsyncSession, account: Account) -> tuple[int,
     return fresh, f"{len(seen)} model{'s' if len(seen) != 1 else ''}"
 
 
+async def adopt_legacy_rows(session: AsyncSession, accounts: list[Account]) -> int:
+    """Older versions keyed native-provider rows by the provider name. Copy them under each
+    account's own key once, so a refresh keeps their status instead of flagging everything new."""
+    keys = {catalog_key(account) for account in accounts}
+    copied = 0
+    for account in accounts:
+        key, legacy = catalog_key(account), account.provider
+        if legacy in keys or account.base_url_override:
+            continue
+        has_own = (
+            await session.execute(select(CatalogEntry.model_id).where(CatalogEntry.provider == key).limit(1))
+        ).first()
+        if has_own:
+            continue
+        old_rows = (await session.execute(select(CatalogEntry).where(CatalogEntry.provider == legacy))).scalars().all()
+        for row in old_rows:
+            session.add(
+                CatalogEntry(
+                    provider=key,
+                    model_id=row.model_id,
+                    display_name=row.display_name,
+                    status=row.status,
+                    first_seen=row.first_seen,
+                    last_seen=row.last_seen,
+                    **{field: getattr(row, field) for field in (*PRICE_FIELDS, "context_window")},
+                )
+            )
+            copied += 1
+    await session.flush()
+    return copied
+
+
 async def refresh_all(session: AsyncSession) -> list[dict[str, Any]]:
     accounts = (await session.execute(select(Account))).scalars().all()
+    await adopt_legacy_rows(session, list(accounts))
     results: list[dict[str, Any]] = []
     for account in accounts:
         key = catalog_key(account)

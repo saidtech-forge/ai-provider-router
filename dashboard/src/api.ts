@@ -88,6 +88,7 @@ export const api = {
     label: string
     kind: Account['kind']
     api_key?: string
+    base_url_override?: string
   }) => request<Account>('/api/accounts', { method: 'POST', body: json(body) }),
   patchAccount: (
     id: string,

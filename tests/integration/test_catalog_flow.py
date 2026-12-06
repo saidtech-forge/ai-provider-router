@@ -99,14 +99,14 @@ async def test_native_provider_accounts_list_models_and_verify(app_client, sessi
 
     results = await _refresh(client)
 
-    assert results["anthropic"] == {
-        "provider": "anthropic",
+    assert results["claude-main"] == {
+        "provider": "claude-main",
         "result": "ok",
         "new": 1,
         "detail": "1 model",
     }
     rows = (await session.execute(select(CatalogEntry))).scalars().all()
-    assert [(row.provider, row.model_id) for row in rows] == [("anthropic", "mock-ok")]
+    assert [(row.provider, row.model_id) for row in rows] == [("claude-main", "mock-ok")]
     assert (await client.post(f"/api/accounts/{account.id}/verify")).json() == {"ok": True, "detail": "HTTP 200"}
 
 
@@ -115,8 +115,8 @@ async def test_provider_without_a_listing_reports_an_error(app_client, session):
     session.add(Account(provider="unlisted-provider", label="native-account", kind="api_key", state="active"))
     await session.commit()
     results = await _refresh(client)
-    assert results["unlisted-provider"]["result"] == "error"
-    assert "no model listing" in results["unlisted-provider"]["detail"]
+    assert results["native-account"]["result"] == "error"
+    assert "no model listing" in results["native-account"]["detail"]
 
 
 async def test_refresh_connection_failure_is_recorded(session):

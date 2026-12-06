@@ -25,6 +25,32 @@ test('add-account happy path posts and shows the new account', async ({ page }) 
   )
 })
 
+test('a custom endpoint asks for its base URL and a second account of one provider can be added', async ({ page }) => {
+  await page.goto('/')
+  await page.getByTestId('nav-accounts').click()
+  await page.getByTestId('add-account-btn').click()
+
+  await expect(page.getByTestId('add-base-url')).toHaveCount(0)
+  await page.getByTestId('add-provider').selectOption('custom')
+  await page.getByTestId('add-label').fill('zai')
+  await page.getByTestId('add-base-url').fill('https://api.z.ai/api/paas/v4')
+  await page.getByTestId('add-api-key').fill('sk-test-123')
+  await page.getByTestId('add-submit').click()
+  await expect(page.getByText('zai', { exact: true })).toBeVisible()
+
+  await page.getByTestId('add-account-btn').click()
+  await page.getByTestId('add-provider').selectOption('anthropic')
+  await page.getByTestId('add-label').fill('anthropic-3')
+  await page.getByTestId('add-api-key').fill('sk-test-456')
+  await page.getByTestId('add-submit').click()
+  await expect(page.getByTestId('account-row')).toHaveCount(5)
+
+  const created = (await page.evaluate(() => window.__createdAccounts)) as unknown[]
+  expect(created[0]).toEqual(
+    expect.objectContaining({ provider: 'custom', label: 'zai', base_url_override: 'https://api.z.ai/api/paas/v4' }),
+  )
+})
+
 test('oauth kind requires tos acknowledgement before submit', async ({ page }) => {
   await page.goto('/')
   await page.getByTestId('nav-accounts').click()
@@ -64,6 +90,7 @@ test('caps offer only kinds the gateway enforces and spend is sent as micro-doll
   await page.getByTestId('cap-kind').selectOption('daily_requests')
   await page.locator('#cap-limit').fill('200')
   await page.getByTestId('caps-dialog').getByRole('button', { name: 'save' }).click()
+  await expect(page.getByTestId('caps-dialog')).not.toBeVisible()
 
   const puts = (await page.evaluate(() => window.__capsPuts)) as unknown[]
   expect(puts).toEqual([

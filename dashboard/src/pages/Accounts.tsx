@@ -23,6 +23,7 @@ function AddAccountDialog({ onClose }: { onClose: () => void }) {
   const [label, setLabel] = useState('')
   const [kind, setKind] = useState<AccountKind>('api_key')
   const [apiKey, setApiKey] = useState('')
+  const [baseUrl, setBaseUrl] = useState('')
   const [tosAck, setTosAck] = useState(false)
   const [error, setError] = useState('')
 
@@ -33,6 +34,7 @@ function AddAccountDialog({ onClose }: { onClose: () => void }) {
         label,
         kind,
         ...(kind === 'api_key' && apiKey ? { api_key: apiKey } : {}),
+        ...(provider === 'custom' && baseUrl ? { base_url_override: baseUrl } : {}),
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['accounts'] })
@@ -65,7 +67,7 @@ function AddAccountDialog({ onClose }: { onClose: () => void }) {
             value={provider}
             onChange={(e) => setProvider(e.target.value)}
           >
-            {['openai', 'anthropic', 'google', 'azure', 'openrouter', 'custom'].map((p) => (
+            {['openai', 'anthropic', 'gemini', 'openrouter', 'custom'].map((p) => (
               <option key={p} value={p}>
                 {p}
               </option>
@@ -101,6 +103,24 @@ function AddAccountDialog({ onClose }: { onClose: () => void }) {
             <option value="oauth">{t('kind.oauth')}</option>
           </select>
         </div>
+        {kind === 'api_key' && provider === 'custom' && (
+          <div>
+            <label className={labelCls} htmlFor="add-base-url">
+              {t('accounts.base_url')}
+            </label>
+            <input
+              id="add-base-url"
+              data-testid="add-base-url"
+              type="url"
+              placeholder="https://api.example.com/v1"
+              className={inputCls}
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              required
+            />
+            <p className="mt-1 text-[11px] text-dim">{t('accounts.base_url_hint')}</p>
+          </div>
+        )}
         {kind === 'api_key' && (
           <div>
             <label className={labelCls} htmlFor="add-api-key">
