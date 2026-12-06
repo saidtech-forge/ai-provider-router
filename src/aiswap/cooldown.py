@@ -9,6 +9,9 @@ from email.utils import parsedate_to_datetime
 
 _SECONDS_RE = re.compile(r"^\s*(\d+)\s*$")
 
+# An account with no balance stays out of the chain this long, then the next request retries it.
+BILLING_COOLDOWN_S = 1800
+
 # Per-provider header candidates, first match wins (adversarial F13).
 HEADER_MAP: dict[str, list[str]] = {
     "openai": ["retry-after", "x-ratelimit-reset-requests", "x-ratelimit-reset-tokens"],

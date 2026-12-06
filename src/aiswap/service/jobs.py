@@ -42,7 +42,8 @@ async def health_check_job(session_factory: Any) -> None:
                 row = await session.get(Cooldown, account.id)
                 if row is None:
                     account.state = "active"
-    await session.commit()
+        await pool_router.recover_capped(session)
+        await session.commit()
 
 
 async def retention_job(session_factory: Any, retention_days: int) -> None:

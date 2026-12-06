@@ -11,9 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aiswap.models import AccountQuota, UsageEvent
 
+PER = 1_000_000  # prices are micro-USD per million tokens (so $0.12 per 1M tokens = 120_000)
+
 
 class Prices:
-    """Per-token micro-USD prices (None → free/unknown → 0)."""
+    """Micro-USD per million tokens (None → unknown → 0)."""
 
     def __init__(
         self,
@@ -31,13 +33,13 @@ class Prices:
 def compute_cost_micros(
     prices: Prices, tokens_in: int, tokens_out: int, cache_read: int = 0, cache_write: int = 0
 ) -> int:
-    """Exact integer math; micro-USD with half-up rounding only at sub-micro precision."""
+    """Exact Decimal math; micro-USD with half-up rounding only at the final sub-micro step."""
     total = (
         Decimal(tokens_in) * Decimal(prices.tokens_in)
         + Decimal(tokens_out) * Decimal(prices.tokens_out)
         + Decimal(cache_read) * Decimal(prices.cache_read)
         + Decimal(cache_write) * Decimal(prices.cache_write)
-    )
+    ) / Decimal(PER)
     return int(total.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
@@ -97,6 +99,26 @@ async def _sum_cost(session: AsyncSession, account_id: int, since: str) -> int:
     return int(row.scalar_one())
 
 
+CAP_KINDS = ("rpm", "daily_requests", "monthly_requests", "daily_usd", "monthly_usd")
+
+
+async def _count_requests(session: AsyncSession, account_id: int, since: str) -> int:
+    row = await session.execute(
+        select(func.count())
+        .select_from(UsageEvent)
+        .where(UsageEvent.account_id == account_id, UsageEvent.ts >= since)
+    )
+    return int(row.scalar_one())
+
+
+def _window_start(kind: str, now: datetime) -> str:
+    if kind == "rpm":
+        return (now - timedelta(seconds=60)).isoformat()
+    if kind.startswith("daily"):
+        return now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+    return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
+
+
 async def check_caps(session: AsyncSession, account_id: int) -> list[AccountQuota]:
     """Return breached quotas for the account (rpm over a 60s window; daily/monthly UTC)."""
     quotas = (
@@ -105,22 +127,13 @@ async def check_caps(session: AsyncSession, account_id: int) -> list[AccountQuot
     now = datetime.now(UTC)
     breached: list[AccountQuota] = []
     for quota in quotas:
-        if quota.kind == "rpm":
-            since = (now - timedelta(seconds=60)).isoformat()
-            row = await session.execute(
-                select(func.count())
-                .select_from(UsageEvent)
-                .where(UsageEvent.account_id == account_id, UsageEvent.ts >= since)
-            )
-            used = int(row.scalar_one())
-        elif quota.kind == "daily_usd":
-            since = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
-            used = await _sum_cost(session, account_id, since)
-        elif quota.kind == "monthly_usd":
-            since = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
+        if quota.kind not in CAP_KINDS:
+            continue
+        since = _window_start(quota.kind, now)
+        if quota.kind.endswith("_usd"):
             used = await _sum_cost(session, account_id, since)
         else:
-            continue
+            used = await _count_requests(session, account_id, since)
         if used >= quota.limit_value:
             breached.append(quota)
     return breached

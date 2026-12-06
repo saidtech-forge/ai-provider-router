@@ -18,6 +18,8 @@ export interface AccountSummary {
   kind: AccountKind
   state: AccountState
   disabled_reason: string | null
+  cooldown_reason?: string | null
+  cooldown_remaining_s?: number
 }
 
 export interface Cooldown {
@@ -47,7 +49,7 @@ export interface DoctorResponse {
 }
 
 export interface Quota {
-  kind: 'rpm' | 'daily_usd' | 'monthly_usd'
+  kind: 'rpm' | 'daily_requests' | 'monthly_requests' | 'daily_usd' | 'monthly_usd'
   limit_value: number
   on_breach: 'demote' | 'disable'
 }
@@ -98,6 +100,7 @@ export interface UsageTotals {
 export interface UsageResponse {
   rows: UsageRow[]
   totals: UsageTotals
+  unpriced_models?: string[]
 }
 
 export interface UsageEvent {
@@ -147,8 +150,8 @@ export interface CatalogModel {
   model_id: string
   display_name: string
   status: 'new' | 'known' | 'retired'
-  price_in_micros: number
-  price_out_micros: number
+  price_in_micros: number | null
+  price_out_micros: number | null
 }
 
 export interface ClientsResponse {

@@ -111,6 +111,11 @@ export function Usage() {
 
       {totals && (
         <>
+          {(usageQ.data?.unpriced_models?.length ?? 0) > 0 && (
+            <p data-testid="unpriced-warning" className="mb-3 border border-amber/40 bg-amber/5 p-2 text-[12px] text-amber">
+              {t('usage.unpriced')}: {usageQ.data?.unpriced_models?.join(', ')}
+            </p>
+          )}
           <div className="grid gap-3 md:grid-cols-5" data-testid="totals">
             {(
               [

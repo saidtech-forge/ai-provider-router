@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, field_validator
 from sqlalchemy import func, select
 
-from aiswap import catalog, secrets
+from aiswap import catalog, ledger, secrets
 from aiswap import cooldown as cooldown_mod
 from aiswap import router as pool_router
 from aiswap.audit import audit
@@ -36,8 +36,9 @@ def _state(request: Request) -> Any:
     return request.app.state.gateway
 
 
-def _account_view(account: Account, remaining: int = 0) -> dict[str, Any]:
+def _account_view(account: Account, remaining: int = 0, cooldown_reason: str | None = None) -> dict[str, Any]:
     return {
+        "cooldown_reason": cooldown_reason if remaining else None,
         "id": account.id,
         "provider": account.provider,
         "display_provider": catalog.catalog_key(account),
@@ -62,6 +63,7 @@ async def status(request: Request) -> dict[str, Any]:
             row.account_id: cooldown_mod.remaining_s(row.started_mono, row.duration_s)
             for row in cooldowns
         }
+        reason_by_account = {row.account_id: row.reason for row in cooldowns}
         sync = (
             await session.execute(select(CatalogSync).order_by(CatalogSync.id.desc()).limit(1))
         ).scalars().first()
@@ -69,7 +71,9 @@ async def status(request: Request) -> dict[str, Any]:
         "version": "0.1.0",
         "proxy_up": True,
         "port": state.settings.port,
-        "accounts": [_account_view(a, remaining_by_account.get(a.id, 0)) for a in accounts],
+        "accounts": [
+            _account_view(a, remaining_by_account.get(a.id, 0), reason_by_account.get(a.id)) for a in accounts
+        ],
         "cooldowns": [
             {"account_id": c.account_id, "remaining_s": remaining_by_account.get(c.account_id, 0), "reason": c.reason}
             for c in cooldowns
@@ -138,6 +142,7 @@ async def list_accounts(request: Request) -> list[dict[str, Any]]:
         remaining_by_account = {
             c.account_id: cooldown_mod.remaining_s(c.started_mono, c.duration_s) for c in cooldowns
         }
+        reason_by_account = {c.account_id: c.reason for c in cooldowns}
         accounts = (await session.execute(select(Account).order_by(Account.id))).scalars().all()
         quotas = (await session.execute(select(AccountQuota))).scalars().all()
         quotas_by_account: dict[int, list[dict[str, Any]]] = {}
@@ -147,7 +152,9 @@ async def list_accounts(request: Request) -> list[dict[str, Any]]:
             )
         views = []
         for account in accounts:
-            view = _account_view(account, remaining_by_account.get(account.id, 0))
+            view = _account_view(
+                account, remaining_by_account.get(account.id, 0), reason_by_account.get(account.id)
+            )
             view["quotas"] = quotas_by_account.get(account.id, [])
             views.append(view)
     return views
@@ -233,7 +240,7 @@ async def patch_account(request: Request, account_id: int, body: AccountPatch) -
                 if account.kind == "oauth_subscription" and not account.tos_ack:
                     account.state = "unsupported"
                     account.disabled_reason = "terms acknowledgment required; login spike pending"
-                elif account.state == "disabled":
+                elif account.state in {"disabled", "cooling", "quota_exhausted", "unhealthy"}:
                     account.state = "active"
                     account.disabled_reason = None
                     await pool_router.clear_pool_state(session, account.id)
@@ -483,7 +490,7 @@ async def test_pool(request: Request, group: str) -> dict[str, Any] | JSONRespon
     return {"results": results}
 
 
-CAP_KINDS = ("rpm", "daily_usd", "monthly_usd")
+CAP_KINDS = ledger.CAP_KINDS
 
 
 class CapIn(BaseModel):
@@ -564,6 +571,7 @@ async def usage(
         if account:
             query = query.where(UsageEvent.account_id == account)
         events = (await session.execute(query)).scalars().all()
+        unpriced = await _unpriced_models(session, events)
     buckets: dict[str, dict[str, int]] = {}
     totals = {"requests": 0, "tokens_in": 0, "tokens_out": 0, "cost_micros": 0, "failovers": 0}
     for event in events:
@@ -583,7 +591,29 @@ async def usage(
                 value = event.cost_micros
             bucket[field] += value
             totals[field] += value
-    return {"rows": [{"bucket": k, **v} for k, v in sorted(buckets.items())], "totals": totals}
+    return {
+        "rows": [{"bucket": k, **v} for k, v in sorted(buckets.items())],
+        "totals": totals,
+        "unpriced_models": unpriced,
+    }
+
+
+async def _unpriced_models(session: Any, events: list[UsageEvent]) -> list[str]:
+    """Models that served requests but have no known price, so their cost shows as $0 without being measured."""
+    accounts = {a.id: a for a in (await session.execute(select(Account))).scalars().all()}
+    prices = {
+        (e.provider, e.model_id): e.price_in_micros is not None
+        for e in (await session.execute(select(CatalogEntry))).scalars().all()
+    }
+    missing: set[str] = set()
+    for account_id, served in {(e.account_id, e.served_model) for e in events}:
+        account = accounts.get(account_id)
+        if account is None:
+            continue
+        model_id = served.split("/", 1)[-1] if served.startswith(f"{account.provider}/") else served
+        if not prices.get((catalog.catalog_key(account), model_id), False):
+            missing.add(model_id)
+    return sorted(missing)
 
 
 @router.get("/usage/events")

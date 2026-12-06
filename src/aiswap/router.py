@@ -12,7 +12,7 @@ from aiswap import ledger
 from aiswap.catalog import catalog_key
 from aiswap.config import Settings
 from aiswap.models import Account, AccountQuota, CatalogEntry, Cooldown, PoolEntry
-from aiswap.notifier import cap_notification, swap_notification
+from aiswap.notifier import cap_notification, notify, swap_notification
 
 ELIGIBLE_STATES = {"active", "unverified", "unhealthy", "cooling"}
 SKIP_STATES = {"disabled", "quota_exhausted", "token_expired", "unsupported"}
@@ -96,8 +96,10 @@ async def cool_account(
     default_s: int,
     reason: str,
     now_mono: float | None = None,
+    minimum_s: int = 0,
 ) -> int:
     duration, source = cooldown_mod.cooldown_from_headers(provider, headers, default_s)
+    duration = max(duration, minimum_s)
     started = time.monotonic() if now_mono is None else now_mono
     await session.merge(
         Cooldown(
@@ -187,9 +189,22 @@ async def record_failure(
     bad request) say nothing about the account, so it stays available for other requests."""
     if reason.startswith("error:"):
         return 0
-    return await cool_account(
-        session, account, provider, headers, settings.cooldown_default_s, reason
+    if reason != "quota":
+        return await cool_account(
+            session, account, provider, headers, settings.cooldown_default_s, reason
+        )
+    duration = await cool_account(
+        session, account, provider, headers, cooldown_mod.BILLING_COOLDOWN_S, reason,
+        minimum_s=cooldown_mod.BILLING_COOLDOWN_S,
     )
+    await notify(
+        session,
+        "system",
+        f"{account.label}: out of balance",
+        f"The provider says this account has no balance or quota left. It rests {duration // 60} min, "
+        "then the next request tries it again. Recharge it and it returns by itself.",
+    )
+    return duration
 
 
 async def emit_swap(
@@ -198,6 +213,27 @@ async def emit_swap(
     if previous_label is None or previous_label == next_label:
         return
     await swap_notification(session, previous_label, next_label, reason, pool)
+
+
+async def recover_capped(session: AsyncSession) -> list[str]:
+    """Return accounts to service once their cap window has rolled over (new minute/day/month)."""
+    accounts = (
+        await session.execute(
+            select(Account).where(
+                (Account.state == "quota_exhausted")
+                | ((Account.state == "disabled") & Account.disabled_reason.like("% cap reached"))
+            )
+        )
+    ).scalars().all()
+    back: list[str] = []
+    for account in accounts:
+        if await ledger.check_caps(session, account.id):
+            continue
+        account.state = "active"
+        account.disabled_reason = None
+        back.append(account.label)
+        await notify(session, "system", f"{account.label}: back in service", "Its usage cap window reset.")
+    return back
 
 
 async def clear_pool_state(session: AsyncSession, account_id: int) -> None:

@@ -37,7 +37,9 @@ async def test_monthly_cap_demotes_account(app_client, session: AsyncSession, mo
     account = await seed_account(session, mock_server, "acc-capped", "key-ok", 1)
     session.add(AccountQuota(account_id=account.id, kind="monthly_usd", limit_value=1, on_breach="disable"))
     session.add(
-        CatalogEntry(provider="acc-capped", model_id="mock-ok", price_in_micros=1000, price_out_micros=1000)
+        CatalogEntry(
+            provider="acc-capped", model_id="mock-ok", price_in_micros=1_000_000_000, price_out_micros=1_000_000_000
+        )
     )
     await session.commit()
     await client.post(

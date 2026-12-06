@@ -401,8 +401,8 @@ def usage_show(
     else:
         cost = (
             f"est. cost: ${data['cost_usd']:.4f}"
-            if data["cost_micros"]
-            else "cost: not tracked yet (model prices are not loaded)"
+            if data["cost_micros"] or not data["requests"]
+            else "est. cost: $0 (no price known for these models; see the Models page)"
         )
         console.print(f"requests: {data['requests']}  tokens: {data['tokens_in']}/{data['tokens_out']}  {cost}")
         for swap in data["recent_swaps"]:

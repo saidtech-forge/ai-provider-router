@@ -8,6 +8,13 @@ interface ModelRow {
   modelId: string
   providers: string[]
   pinned: boolean
+  priceIn: number | null
+  priceOut: number | null
+}
+
+const usdPerMillion = (micros: number): string => {
+  const usd = micros / 1_000_000
+  return `$${usd >= 1 ? usd.toFixed(2) : usd.toPrecision(2)}`.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')
 }
 
 export function Catalog() {
@@ -31,8 +38,18 @@ export function Catalog() {
     const live = (catalogQ.data ?? []).filter((m) => m.status !== 'retired')
     const byModel = new Map<string, ModelRow>()
     for (const m of live) {
-      const row = byModel.get(m.model_id) ?? { modelId: m.model_id, providers: [], pinned: pinned.has(m.model_id) }
+      const row = byModel.get(m.model_id) ?? {
+        modelId: m.model_id,
+        providers: [],
+        pinned: pinned.has(m.model_id),
+        priceIn: null,
+        priceOut: null,
+      }
       row.providers.push(m.provider)
+      if (row.priceIn === null && m.price_in_micros !== null && m.price_in_micros !== undefined) {
+        row.priceIn = m.price_in_micros
+        row.priceOut = m.price_out_micros ?? null
+      }
       byModel.set(m.model_id, row)
     }
     return {
@@ -100,6 +117,7 @@ export function Catalog() {
               <tr className="border-b border-edge text-start text-[11px] uppercase tracking-wider text-dim">
                 <th className="py-2 pe-3 text-start">{t('catalog.col_model')}</th>
                 <th className="py-2 pe-3 text-start">{t('catalog.col_providers')}</th>
+                <th className="py-2 pe-3 text-start">{t('catalog.col_price')}</th>
                 <th className="py-2 pe-3 text-start">{t('catalog.col_routing')}</th>
                 <th className="py-2 pe-3 text-start" />
               </tr>
@@ -109,6 +127,13 @@ export function Catalog() {
                 <tr key={r.modelId} data-testid="catalog-row" className="border-b border-edge/60">
                   <td className="py-2 pe-3 text-fg">{r.modelId}</td>
                   <td className="py-2 pe-3 text-muted">{r.providers.join(', ')}</td>
+                  <td data-testid={`price-${r.modelId}`} className="py-2 pe-3 text-muted">
+                    {r.priceIn === null
+                      ? t('catalog.price_unknown')
+                      : r.priceIn === 0 && !r.priceOut
+                        ? t('catalog.price_free')
+                        : `${usdPerMillion(r.priceIn)} / ${r.priceOut === null ? '?' : usdPerMillion(r.priceOut)}`}
+                  </td>
                   <td className={`py-2 pe-3 ${r.pinned ? 'text-green' : 'text-dim'}`}>
                     {r.pinned ? t('catalog.pinned') : t('catalog.auto')}
                   </td>

@@ -49,12 +49,36 @@ def _call_kwargs(account: Account, api_key: str, payload: dict[str, Any], settin
     return kwargs
 
 
+BILLING_MARKERS = (
+    "insufficient balance",
+    "insufficient_quota",
+    "insufficient funds",
+    "credit balance is too low",
+    "out of credits",
+    "no resource package",
+    "please recharge",
+    "payment required",
+    "billing_hard_limit",
+    "exceeded your current quota",
+)
+
+
+def is_billing_error(exc: Exception) -> bool:
+    """The account has no money or quota left (not a transient rate limit)."""
+    if getattr(exc, "status_code", None) == 402:
+        return True
+    text = str(exc).lower()
+    return any(marker in text for marker in BILLING_MARKERS)
+
+
 def _classify(exc: Exception) -> UpstreamError:
     headers: dict[str, str] = {}
     resp_headers = getattr(exc, "headers", None)
     if isinstance(resp_headers, dict):
         headers = {str(k): str(v) for k, v in resp_headers.items()}
     name = type(exc).__name__
+    if is_billing_error(exc):
+        return UpstreamError("quota", headers)
     if isinstance(exc, litellm.exceptions.RateLimitError):
         return UpstreamError("rate_limit", headers)
     if isinstance(exc, (litellm.exceptions.Timeout, TimeoutError)):

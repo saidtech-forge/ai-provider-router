@@ -34,7 +34,7 @@ management:
 ```powershell
 uv run aiswap accounts add|list|enable|disable|remove|verify
 uv run aiswap pools set <model> --order acc-a,acc-b     # optional: pin an order for one model
-uv run aiswap usage show     # requests, tokens, recent swaps (dollar costs: not available yet)
+uv run aiswap usage show     # requests, tokens, recent swaps (dollar costs are list-price estimates)
 uv run aiswap doctor         # one-screen diagnostics
 uv run aiswap clients        # copy-paste configs for every tool + limitations
 uv run aiswap refresh        # refresh each account's model list now

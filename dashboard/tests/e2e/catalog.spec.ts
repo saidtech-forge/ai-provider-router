@@ -17,6 +17,15 @@ test('models page merges providers per model and filters by provider', async ({ 
   await expect(page.getByTestId('catalog-count')).toContainText('1 models')
 })
 
+test('models show a price per million tokens, or say it is unknown', async ({ page }) => {
+  await page.goto('/')
+  await page.getByTestId('nav-catalog').click()
+  await expect(page.getByTestId('price-glm-5.3')).toHaveText('$0.56 / $1.76')
+  await expect(page.getByTestId('price-claude-sonnet-4-6')).toHaveText('$3 / $15')
+  await expect(page.getByTestId('price-gpt-5.2-mini')).toHaveText('free')
+  await expect(page.getByTestId('price-gemini-3-flash')).toHaveText('unknown')
+})
+
 test('a model can be pinned from the models page', async ({ page }) => {
   await page.goto('/')
   await page.getByTestId('nav-catalog').click()

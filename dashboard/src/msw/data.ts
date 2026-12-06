@@ -46,6 +46,8 @@ export const accounts: Account[] = [
     kind: 'api_key',
     state: 'cooling',
     disabled_reason: null,
+    cooldown_reason: 'quota',
+    cooldown_remaining_s: 1500,
     tos_ack: false,
     quotas: [{ kind: 'rpm', limit_value: 500, on_breach: 'disable' }],
   },
@@ -137,7 +139,7 @@ export function usage(aggregate: 'day' | 'month', days: number): UsageResponse {
     }),
     { requests: 0, tokens_in: 0, tokens_out: 0, cost_micros: 0, failovers: 0 },
   )
-  return { rows: final, totals }
+  return { rows: final, totals, unpriced_models: ['gemini-3-flash'] }
 }
 
 export const usageEvents: UsageEvent[] = Array.from({ length: 12 }, (_, i): UsageEvent => {
@@ -238,21 +240,26 @@ export const settings: Settings = {
   timeouts: { connect_s: 10, first_byte_s: 60, idle_s: 60 },
 }
 
-const listed = (provider: string, model_id: string): CatalogModel => ({
+const listed = (
+  provider: string,
+  model_id: string,
+  price_in_micros: number | null = null,
+  price_out_micros: number | null = null,
+): CatalogModel => ({
   provider,
   model_id,
   display_name: model_id,
   status: 'new',
-  price_in_micros: 0,
-  price_out_micros: 0,
+  price_in_micros,
+  price_out_micros,
 })
 
 export const catalog: CatalogModel[] = [
   listed('google', 'gemini-3-flash'),
-  listed('anthropic', 'claude-sonnet-4-6'),
-  listed('openai', 'gpt-5.2-mini'),
-  listed('zai', 'glm-5.3'),
-  listed('zai-coding-plan', 'glm-5.3'),
+  listed('anthropic', 'claude-sonnet-4-6', 3_000_000, 15_000_000),
+  listed('openai', 'gpt-5.2-mini', 0, 0),
+  listed('zai', 'glm-5.3', 560_000, 1_760_000),
+  listed('zai-coding-plan', 'glm-5.3', 560_000, 1_760_000),
 ]
 
 export const caps: Record<string, { kind: string; limit_value: number; on_breach: string }> = {

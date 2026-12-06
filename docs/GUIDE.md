@@ -151,16 +151,23 @@ zero commands** — swaps happen and are announced; you watch the dashboard when
 
 - **Dashboard → Usage**: requests, token counts, and failover counts per day/month and per
   account/model. **CLI**: `aiswap usage show --json`.
-- **Dollar costs are not available yet.** The ledger records tokens, but model prices are not
-  loaded into the catalogue, so every request currently costs `$0` in the totals. Rows where the
-  provider did not report usage are flagged `estimated` so token counts never silently undercount.
-- **Caps** (dashboard → Accounts → caps, or API): the kinds are `requests / minute`,
-  `spend / day (USD)` and `spend / month (USD)`. When a cap is hit the account is demoted to last
-  place or disabled (your choice) and you get an alert.
-  - **Requests-per-minute caps are enforced.**
-  - **Spend caps are saved but cannot trigger yet**, because they depend on the dollar costs above.
+- **Dollar costs are estimates at the model's list price.** Prices come from the provider's own
+  model list when it publishes them (OpenCode does, per model) and otherwise from LiteLLM's
+  maintained price table (covers Claude and most GLM models). They are shown on the **Models**
+  page per 1M tokens. A model with no known price is listed on the Usage page as *unpriced*, and
+  its cost shows `$0` without being measured. A flat-rate plan (for example a coding plan) is
+  billed monthly by the provider, so its per-token estimate is an API-equivalent value, not a
+  charge. Rows where the provider did not report usage are flagged `estimated`.
+- **Caps** (dashboard → Accounts → caps, or API): `requests / minute`, `requests / day`,
+  `requests / month`, `spend / day (USD)` and `spend / month (USD)` (days and months are UTC).
+  When a cap is hit the account is demoted or disabled (your choice) and you get an alert. **It
+  returns by itself** when the window rolls over (checked every minute) and you get an alert.
   - A cap kind the gateway does not know (for example one saved by an earlier version of the
     dashboard) is shown as `not enforced` and never acts as a limit.
+- **An account with no balance** (the provider answers "insufficient balance", "credit balance is
+  too low", "insufficient quota"): it is shown on the Accounts page as *out of balance* with the
+  minutes left, rests 30 minutes while other accounts serve the request, and is tried again by the
+  next request after that. Recharge it and it comes back with no action; **retry now** forces it.
 
 ## 8. Model catalog (always current)
 

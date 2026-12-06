@@ -9,6 +9,7 @@ merges their lists and makes each refresh retire the other accounts' models.
 from __future__ import annotations
 
 import json
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 import httpx
@@ -56,32 +57,117 @@ def listing_target(account: Account) -> tuple[str, dict[str, str]] | None:
     return native["url"], native["headers"](api_key)
 
 
-def _parse_model_ids(payload: Any) -> list[tuple[str, str]]:
+PRICE_FIELDS = ("price_in_micros", "price_out_micros", "cache_read_price_micros", "cache_write_price_micros")
+
+
+def _micros_per_million(usd_per_million: Any) -> int | None:
+    if usd_per_million is None:
+        return None
+    try:
+        return int((Decimal(str(usd_per_million)) * 1_000_000).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def listed_prices(item: dict[str, Any]) -> dict[str, int | None] | None:
+    """Prices a provider publishes in its own model listing (USD per million tokens).
+
+    OpenCode: cost.text.{input.price, input.cache.read/write, output.price}.
+    OpenRouter style: pricing.{prompt, completion} in USD per token.
+    """
+    text = (item.get("cost") or {}).get("text") if isinstance(item.get("cost"), dict) else None
+    if isinstance(text, dict) and isinstance(text.get("input"), dict) and isinstance(text.get("output"), dict):
+        cache = text["input"].get("cache") or {}
+        return {
+            "price_in_micros": _micros_per_million(text["input"].get("price")),
+            "price_out_micros": _micros_per_million(text["output"].get("price")),
+            "cache_read_price_micros": _micros_per_million(cache.get("read")),
+            "cache_write_price_micros": _micros_per_million(cache.get("write")),
+        }
+    pricing = item.get("pricing")
+    if isinstance(pricing, dict) and "prompt" in pricing and "completion" in pricing:
+        def per_token(value: Any) -> int | None:
+            if value is None:
+                return None
+            try:
+                return _micros_per_million(Decimal(str(value)) * 1_000_000)
+            except (InvalidOperation, ValueError):
+                return None
+
+        return {
+            "price_in_micros": per_token(pricing.get("prompt")),
+            "price_out_micros": per_token(pricing.get("completion")),
+            "cache_read_price_micros": per_token(pricing.get("input_cache_read")),
+            "cache_write_price_micros": per_token(pricing.get("input_cache_write")),
+        }
+    return None
+
+
+def table_prices(account: Account, model_id: str) -> dict[str, int | None] | None:
+    """Fallback: LiteLLM's maintained price table (USD per token), looked up by the model id,
+    then namespaced by the account label / provider / first label word (e.g. zai-coding-plan → zai/)."""
+    import litellm  # noqa: PLC0415
+
+    table = litellm.model_cost
+    prefixes = ["", f"{account.label}/", f"{account.provider}/", f"{account.label.split('-')[0]}/"]
+    for prefix in prefixes:
+        entry = table.get(f"{prefix}{model_id}")
+        if not entry or entry.get("input_cost_per_token") is None:
+            continue
+
+        def per_million(name: str, entry: dict[str, Any] = entry) -> int | None:
+            value = entry.get(name)
+            return None if value is None else _micros_per_million(Decimal(str(value)) * 1_000_000)
+
+        return {
+            "price_in_micros": per_million("input_cost_per_token"),
+            "price_out_micros": per_million("output_cost_per_token"),
+            "cache_read_price_micros": per_million("cache_read_input_token_cost"),
+            "cache_write_price_micros": per_million("cache_creation_input_token_cost"),
+        }
+    return None
+
+
+def _parse_models(payload: Any) -> list[dict[str, Any]]:
     """Accept the OpenAI/Anthropic shape ({"data": [{"id": ...}]}) and Gemini's ({"models": [{"name": "models/x"}]})."""
     items: Any = payload
     if isinstance(payload, dict):
         items = payload.get("data", payload.get("models", []))
     if not isinstance(items, list):
         return []
-    parsed: list[tuple[str, str]] = []
+    parsed: list[dict[str, Any]] = []
     for item in items:
         if isinstance(item, str):
-            parsed.append((item, ""))
+            parsed.append({"id": item, "display": "", "prices": None})
         elif isinstance(item, dict):
             model_id = item.get("id") or str(item.get("name") or "").removeprefix("models/")
             if model_id:
-                display = item.get("display_name") or item.get("displayName") or ""
-                parsed.append((str(model_id), str(display)))
+                display = item.get("display_name") or item.get("displayName") or item.get("name") or ""
+                if display == model_id or display.startswith("models/"):
+                    display = ""
+                parsed.append({"id": str(model_id), "display": str(display), "prices": listed_prices(item)})
     return parsed
 
 
-async def upsert_entry(session: AsyncSession, provider: str, model_id: str, display_name: str = "") -> str:
+def _parse_model_ids(payload: Any) -> list[tuple[str, str]]:
+    return [(m["id"], m["display"]) for m in _parse_models(payload)]
+
+
+async def upsert_entry(
+    session: AsyncSession,
+    provider: str,
+    model_id: str,
+    display_name: str = "",
+    prices: dict[str, int | None] | None = None,
+) -> str:
     """Insert or touch a row; returns 'new' only when the row was created."""
     entry = await session.get(CatalogEntry, (provider, model_id))
     if entry is not None:
         if entry.status == "retired":
             entry.status = "known"
         entry.last_seen = iso_now()
+        for field, value in (prices or {}).items():
+            setattr(entry, field, value)
         session.add(entry)
         await session.flush()
         return "known"
@@ -93,6 +179,7 @@ async def upsert_entry(session: AsyncSession, provider: str, model_id: str, disp
             status="new",
             first_seen=iso_now(),
             last_seen=iso_now(),
+            **(prices or {}),
         )
     )
     await session.flush()
@@ -150,9 +237,11 @@ async def refresh_account(session: AsyncSession, account: Account) -> tuple[int,
     key = catalog_key(account)
     seen: set[str] = set()
     fresh = 0
-    for model_id, display in _parse_model_ids(response.json()):
+    for model in _parse_models(response.json()):
+        model_id = model["id"]
         seen.add(model_id)
-        if await upsert_entry(session, key, model_id, display) == "new":
+        prices = model["prices"] or table_prices(account, model_id)
+        if await upsert_entry(session, key, model_id, model["display"], prices) == "new":
             fresh += 1
     await mark_missing_retired(session, key, seen)
     return fresh, f"{len(seen)} model{'s' if len(seen) != 1 else ''}"

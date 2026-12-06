@@ -156,7 +156,19 @@ function AddAccountDialog({ onClose }: { onClose: () => void }) {
   )
 }
 
-const CAP_KINDS: readonly string[] = ['rpm', 'daily_usd', 'monthly_usd']
+const COOLDOWN_KEYS = [
+  'cooldown.quota',
+  'cooldown.rate_limit',
+  'cooldown.timeout',
+  'cooldown.server_error',
+  'cooldown.network',
+  'cooldown.auth',
+  'cooldown.first_byte',
+] as const
+const cooldownKey = (reason: string): (typeof COOLDOWN_KEYS)[number] =>
+  COOLDOWN_KEYS.find((k) => k === `cooldown.${reason}`) ?? 'cooldown.rate_limit'
+
+const CAP_KINDS: readonly string[] = ['rpm', 'daily_requests', 'monthly_requests', 'daily_usd', 'monthly_usd']
 const isKnownKind = (kind: string): kind is Quota['kind'] => CAP_KINDS.includes(kind)
 const isUsd = (kind: Quota['kind']): boolean => kind === 'daily_usd' || kind === 'monthly_usd'
 const formatLimit = (kind: Quota['kind'], value: number): string =>
@@ -204,6 +216,8 @@ function CapsDialog({ account, onClose }: { account: Account; onClose: () => voi
             }}
           >
             <option value="rpm">{t('cap.rpm')}</option>
+            <option value="daily_requests">{t('cap.daily_requests')}</option>
+            <option value="monthly_requests">{t('cap.monthly_requests')}</option>
             <option value="daily_usd">{t('cap.daily_usd')}</option>
             <option value="monthly_usd">{t('cap.monthly_usd')}</option>
           </select>
@@ -277,7 +291,7 @@ export function Accounts() {
   const [deleting, setDeleting] = useState<Account | null>(null)
   const [verify, setVerify] = useState<Record<string, string>>({})
 
-  const accountsQ = useQuery({ queryKey: ['accounts'], queryFn: api.accounts })
+  const accountsQ = useQuery({ queryKey: ['accounts'], queryFn: api.accounts, refetchInterval: 15_000 })
 
   const scanQ = useMutation({
     mutationFn: () => api.scanPc(false),
@@ -369,6 +383,15 @@ export function Accounts() {
                 <td className="py-2 pe-3 text-muted">{t(`kind.${a.kind}`)}</td>
                 <td className="py-2 pe-3">
                   <StateBadge state={a.state} />
+                  {a.cooldown_reason && (
+                    <div data-testid={`resting-${a.id}`} className="mt-1 text-[11px] text-amber">
+                      {t(cooldownKey(a.cooldown_reason))} · {Math.max(1, Math.ceil((a.cooldown_remaining_s ?? 0) / 60))}{' '}
+                      {t('common.min')}
+                    </div>
+                  )}
+                  {!a.cooldown_reason && a.state === 'disabled' && a.disabled_reason && (
+                    <div className="mt-1 text-[11px] text-dim">{a.disabled_reason}</div>
+                  )}
                 </td>
                 <td className="py-2 pe-3 text-muted">
                   {a.quotas.length === 0
@@ -391,6 +414,17 @@ export function Accounts() {
                     >
                       {t('accounts.verify')}
                     </button>
+                    {(a.state === 'cooling' || a.state === 'quota_exhausted') && (
+                      <button
+                        type="button"
+                        className={btn}
+                        data-testid={`retry-${a.id}`}
+                        disabled={patch.isPending}
+                        onClick={() => patch.mutate({ id: a.id, enabled: true })}
+                      >
+                        {t('accounts.retry_now')}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className={btn}

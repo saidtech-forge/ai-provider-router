@@ -34,9 +34,11 @@ def _chunk(model: str, delta: dict, finish: str | None = None, usage: dict | Non
     return f"data: {json.dumps(body)}\n\n"
 
 
-def build_mock_app(models: list[str] | None = None) -> FastAPI:
+def build_mock_app(models: list[Any] | None = None) -> FastAPI:
     app = FastAPI()
-    listed = [{"id": model, "object": "model"} for model in (models or ["mock-ok"])]
+    listed = [
+        model if isinstance(model, dict) else {"id": model, "object": "model"} for model in (models or ["mock-ok"])
+    ]
 
     @app.post("/chat/completions")
     @app.post("/v1/chat/completions")
@@ -49,6 +51,11 @@ def build_mock_app(models: list[str] | None = None) -> FastAPI:
                 {"error": {"message": "rate limited"}},
                 status_code=429,
                 headers={"retry-after": "60"},
+            )
+        if auth.endswith("key-nobalance"):
+            return JSONResponse(
+                {"error": {"code": "1113", "message": "Insufficient balance or no resource package. Please recharge."}},
+                status_code=429,
             )
         if auth.endswith("key-servererr"):
             return JSONResponse({"error": {"message": "boom"}}, status_code=500)
@@ -110,7 +117,7 @@ def build_mock_app(models: list[str] | None = None) -> FastAPI:
 
 
 class MockProvider:
-    def __init__(self, models: list[str] | None = None) -> None:
+    def __init__(self, models: list[Any] | None = None) -> None:
         self.models = models or ["mock-ok"]
         self.base_url = ""
         self.port = 0

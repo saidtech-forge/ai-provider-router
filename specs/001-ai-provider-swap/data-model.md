@@ -80,7 +80,7 @@ Breach check runs on each routing decision + ledger write (AC-8/AC-22 in discove
 |---|---|---|
 | provider + model_id | composite PK | |
 | display_name | str | |
-| price_in_micros / price_out_micros | int | per token; from litellm price map + overrides |
+| price_in_micros / price_out_micros | int \| null | micro-USD per million tokens; the provider's own listing, else LiteLLM's price table; null = unknown |
 | cache_read_price_micros / cache_write_price_micros | int \| null | |
 | context_window | int \| null | |
 | first_seen / last_seen | datetime | |

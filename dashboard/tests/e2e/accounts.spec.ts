@@ -53,13 +53,30 @@ test('caps offer only kinds the gateway enforces and spend is sent as micro-doll
   await page.getByTestId('caps-acct-03').click()
   const dialog = page.getByTestId('caps-dialog')
   await expect(dialog).toBeVisible()
-  await expect(page.getByTestId('cap-kind').locator('option')).toHaveCount(3)
+  await expect(page.getByTestId('cap-kind').locator('option')).toHaveCount(5)
 
   await page.getByTestId('cap-kind').selectOption('monthly_usd')
   await page.locator('#cap-limit').fill('25')
   await dialog.getByRole('button', { name: 'save' }).click()
   await expect(dialog).not.toBeVisible()
 
+  await page.getByTestId('caps-acct-03').click()
+  await page.getByTestId('cap-kind').selectOption('daily_requests')
+  await page.locator('#cap-limit').fill('200')
+  await page.getByTestId('caps-dialog').getByRole('button', { name: 'save' }).click()
+
   const puts = (await page.evaluate(() => window.__capsPuts)) as unknown[]
-  expect(puts).toEqual([{ id: 'acct-03', kind: 'monthly_usd', limit_value: 25_000_000, on_breach: 'demote' }])
+  expect(puts).toEqual([
+    { id: 'acct-03', kind: 'monthly_usd', limit_value: 25_000_000, on_breach: 'demote' },
+    { id: 'acct-03', kind: 'daily_requests', limit_value: 200, on_breach: 'demote' },
+  ])
+})
+
+test('an account out of balance says so, shows the wait and offers retry now', async ({ page }) => {
+  await page.goto('/')
+  await page.getByTestId('nav-accounts').click()
+  await expect(page.getByTestId('resting-acct-02')).toContainText('out of balance')
+  await expect(page.getByTestId('resting-acct-02')).toContainText('25 min')
+  await expect(page.getByTestId('retry-acct-02')).toBeVisible()
+  await expect(page.getByTestId('retry-acct-01')).toHaveCount(0)
 })
