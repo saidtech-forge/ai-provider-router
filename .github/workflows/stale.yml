@@ -1,0 +1,21 @@
+name: Stale
+
+on:
+  schedule:
+    - cron: "0 4 * * *"
+
+jobs:
+  stale:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/stale@v9
+        with:
+          days-before-issue-stale: 30
+          days-before-issue-close: 7
+          days-before-pr-stale: 14
+          days-before-pr-close: 7
+          stale-issue-message: "Stale after 30 days — close in 7 if inactive."
+          stale-pr-message: "Stale after 14 days — close in 7 if inactive."

@@ -1,0 +1,21 @@
+name: Quality
+
+on:
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: PR size warning (>1000 lines)
+        run: |
+          COUNT=$(git diff --stat origin/"$GITHUB_BASE_REF"...HEAD | tail -1 | grep -oE '[0-9]+' | head -1)
+          echo "changed lines: ${COUNT:-0}"
+          if [ "${COUNT:-0}" -gt 1000 ]; then echo "::warning::PR exceeds 1000 changed lines"; fi
+      - name: Conventional commit titles
+        run: |
+          git log --format='%s' origin/"$GITHUB_BASE_REF"..HEAD | grep -E '^(feat|fix|refactor|docs|test|ci|perf|chore)(\(.+\))?!?: ' || {
+            echo "::error::Commits must follow conventional commits"; exit 1; }

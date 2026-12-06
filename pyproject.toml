@@ -1,0 +1,63 @@
+[project]
+name = "aiswap"
+version = "0.1.0"
+description = "Local AI provider swap gateway — one endpoint, all your AI accounts"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.34",
+    "httpx>=0.28",
+    "typer>=0.15",
+    "rich>=13",
+    "litellm>=1.63",
+    "sqlalchemy>=2.0",
+    "aiosqlite>=0.20",
+    "keyring>=25",
+    "platformdirs>=4",
+    "pydantic>=2.10",
+    "ulid-py>=1.1",
+    "pystray>=0.19 ; sys_platform == 'win32'",
+    "pillow>=11",
+]
+
+[project.scripts]
+aiswap = "aiswap.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.25",
+    "ruff>=0.9",
+    "mypy>=1.14",
+    "keyrings-alt>=5",
+    "httpx>=0.28",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/aiswap"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "S"]
+ignore = ["S101"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = []
+exclude = ["dashboard"]

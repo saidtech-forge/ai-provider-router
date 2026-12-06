@@ -1,0 +1,50 @@
+name: Tests
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --dev
+      - run: uv run pytest --cov=src/aiswap --cov-report=xml
+        env:
+          AISWAP_KEYRING_BACKEND: alt
+      - uses: codecov/codecov-action@v5
+        with:
+          use_oidc: true
+          files: coverage.xml
+
+  dashboard:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: dashboard
+      - run: npm test -- --run
+        working-directory: dashboard
+      - run: npm run build
+        working-directory: dashboard
+      - run: npx playwright install --with-deps chromium
+        working-directory: dashboard
+      - run: npx playwright test
+        working-directory: dashboard
+      - uses: codecov/codecov-action@v5
+        if: hashFiles('dashboard/coverage/lcov.info') != ''
+        with:
+          use_oidc: true
+          files: dashboard/coverage/lcov.info
