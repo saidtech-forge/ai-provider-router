@@ -69,7 +69,7 @@ def get_secret(key: str) -> str | None:
         parts = [keyring.get_password(SERVICE, _part_key(key, i)) for i in range(envelope["c"])]
         if any(p is None for p in parts):
             return None
-        return "".join(parts)
+        return "".join(p or "" for p in parts)
     return primary
 
 

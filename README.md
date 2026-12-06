@@ -4,18 +4,58 @@ Local AI provider swap gateway — one endpoint, all your AI accounts.
 
 Point any AI tool (coding agents, editor extensions, scripts, chat clients) at one local
 address; requests route down your preferred account order per model, fail over automatically
-on rate limits and errors, and every swap is announced. All secrets stay in your OS
-credential store; nothing leaves your machine except the provider calls themselves.
+on rate limits, errors and timeouts, and every swap is announced in the dashboard notification
+center and CLI. All secrets stay in your OS credential store; nothing leaves your machine
+except the provider calls themselves. Works with tools that accept a custom OpenAI-compatible
+or Anthropic-compatible endpoint (opencode, Claude Code, Cline/Roo/Continue, Hermes, agents
+orchestrated by Multica, generic SDKs) — with an honest matrix for apps that hard-wire their
+endpoint (ChatGPT desktop / Claude Desktop chat).
 
-Status: work in progress on milestone 001 (see `specs/001-ai-provider-swap/`).
-
-## Development
+## Install (from source, today)
 
 ```powershell
+git clone <this repo>; cd "ai agent swaps"
 uv sync
-cd dashboard; npm install; cd ..
-uv run pytest
+cd dashboard; npm install; npm run build; cd ..   # builds SPA into src/aiswap/static
+uv run aiswap init       # wizard: language (en/ar), proxy token, first account + pool
+uv run aiswap serve      # gateway + dashboard on http://127.0.0.1:8787
+uv run aiswap service install   # optional: auto-start with Windows + tray
 ```
 
-Dashboard: `cd dashboard; npm run dev` (proxies /api to 127.0.0.1:8787); production build
-writes to `src/aiswap/static`.
+PyPI/uv-tool install and the standalone Windows `.exe` are the release packaging targets
+(GitHub Release builds the wheel on tags).
+
+## Daily use
+
+Steady state is **zero commands**: the gateway runs in the tray, tools are configured once,
+swaps happen and are announced. Use the dashboard (`http://127.0.0.1:8787`) or CLI for
+management:
+
+```powershell
+uv run aiswap accounts add|list|enable|disable|remove|verify
+uv run aiswap pools set <model> --order acc-a,acc-b     # your swap sequence
+uv run aiswap usage show     # requests, tokens, estimated $, recent swaps
+uv run aiswap doctor         # one-screen diagnostics
+uv run aiswap clients        # copy-paste configs for every tool + limitations
+uv run aiswap refresh        # refresh model catalog + prices now
+```
+
+## Tests / CI
+
+```powershell
+uv run ruff check src tests
+uv run mypy src
+$env:AISWAP_KEYRING_SERVICE="aiswap-test"; uv run pytest tests
+cd dashboard: npx tsc --noEmit; npm test -- --run; npx playwright test
+```
+
+Backend tests use real SQLite and the real Windows Credential Manager under the
+`aiswap-test` service prefix; provider APIs are exercised through a real in-process
+mock server (HTTP boundary only). CI mirrors this on GitHub Actions.
+
+## Status
+
+Milestone 001 complete (see `specs/001-ai-provider-swap/`). Subscription logins
+(Claude Pro/Max, ChatGPT Plus, Gemini OAuth) are honestly gated behind a feasibility
+spike (v0.2) — they are never silently missing; status surfaces them as
+`unsupported (spike pending)`.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from typing import Any
 
 import typer
 from rich.console import Console
@@ -23,7 +24,7 @@ console = Console()
 LOCALE = {"en": "en", "ar": "ar"}
 
 
-def _sessionmaker():
+def _sessionmaker() -> Any:
     return aiswap_db.get_sessionmaker()
 
 
@@ -399,7 +400,7 @@ def doctor() -> None:
                     console.print(f"[red]account {account.label}: {exc}[/red]")
         return failures
 
-    def func_count():
+    def func_count() -> Any:
         from sqlalchemy import func  # noqa: PLC0415
 
         from aiswap.models import Account  # noqa: PLC0415

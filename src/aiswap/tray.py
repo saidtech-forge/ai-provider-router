@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from pathlib import Path
+from typing import Any
 
 from aiswap import db as aiswap_db
 from aiswap.config import Settings
@@ -34,7 +35,7 @@ def run_tray() -> None:
 
     from aiswap.service.servicectl import RUN_NAME  # noqa: PLC0415
 
-    def on_quit(icon, item) -> None:  # noqa: ARG001
+    def on_quit(icon: Any, item: Any) -> None:  # noqa: ARG001
         server.should_exit = True
         icon.stop()
 

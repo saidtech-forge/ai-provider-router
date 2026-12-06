@@ -99,7 +99,7 @@ async def models(request: Request) -> dict[str, Any]:
     return {"object": "list", "data": data}
 
 
-def _pool_group_column():
+def _pool_group_column() -> Any:
     from aiswap.models import PoolEntry  # noqa: PLC0415
 
     return PoolEntry.group_name

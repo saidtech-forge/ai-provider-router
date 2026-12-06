@@ -162,8 +162,8 @@ async def list_accounts(request: Request) -> list[dict[str, Any]]:
     return views
 
 
-@router.post("/accounts", status_code=201)
-async def add_account(request: Request, body: AccountIn) -> dict[str, Any]:
+@router.post("/accounts", status_code=201, response_model=None)
+async def add_account(request: Request, body: AccountIn) -> dict[str, Any] | JSONResponse:
     state = _state(request)
     async with state.session_factory() as session:
         exists = (
@@ -196,8 +196,8 @@ class AccountPatch(BaseModel):
     tos_ack: bool | None = None
 
 
-@router.patch("/accounts/{account_id}")
-async def patch_account(request: Request, account_id: int, body: AccountPatch) -> dict[str, Any]:
+@router.patch("/accounts/{account_id}", response_model=None)
+async def patch_account(request: Request, account_id: int, body: AccountPatch) -> dict[str, Any] | JSONResponse:
     state = _state(request)
     async with state.session_factory() as session:
         account = await session.get(Account, account_id)
@@ -224,8 +224,8 @@ async def patch_account(request: Request, account_id: int, body: AccountPatch) -
         return _account_view(account)
 
 
-@router.delete("/accounts/{account_id}")
-async def delete_account(request: Request, account_id: int, confirm: bool = False) -> dict[str, Any]:
+@router.delete("/accounts/{account_id}", response_model=None)
+async def delete_account(request: Request, account_id: int, confirm: bool = False) -> dict[str, Any] | JSONResponse:
     state = _state(request)
     if not confirm:
         return JSONResponse({"detail": "confirm=true required"}, status_code=400)
@@ -245,8 +245,8 @@ async def delete_account(request: Request, account_id: int, confirm: bool = Fals
     return {"deleted": account_id}
 
 
-@router.post("/accounts/{account_id}/verify")
-async def verify_account(request: Request, account_id: int) -> dict[str, Any]:
+@router.post("/accounts/{account_id}/verify", response_model=None)
+async def verify_account(request: Request, account_id: int) -> dict[str, Any] | JSONResponse:
     state = _state(request)
     async with state.session_factory() as session:
         account = await session.get(Account, account_id)
@@ -316,8 +316,8 @@ async def list_pools(request: Request) -> list[dict[str, Any]]:
     return result
 
 
-@router.put("/pools/{group}")
-async def set_pool(request: Request, group: str, body: PoolSet) -> dict[str, Any]:
+@router.put("/pools/{group}", response_model=None)
+async def set_pool(request: Request, group: str, body: PoolSet) -> dict[str, Any] | JSONResponse:
     import asyncio as _asyncio
 
     from sqlalchemy.exc import IntegrityError
@@ -350,8 +350,8 @@ async def set_pool(request: Request, group: str, body: PoolSet) -> dict[str, Any
     return JSONResponse({"detail": f"pool write conflict: {last_error}"}, status_code=409)
 
 
-@router.delete("/pools/{group}")
-async def delete_pool(request: Request, group: str) -> dict[str, Any]:
+@router.delete("/pools/{group}", response_model=None)
+async def delete_pool(request: Request, group: str) -> dict[str, Any] | JSONResponse:
     state = _state(request)
     async with state.session_factory() as session:
         old = (
@@ -376,9 +376,12 @@ async def test_pool(request: Request, group: str) -> dict[str, Any]:
                 results.append({"account_id": entry.account_id, "ok": False, "latency_ms": 0, "detail": "missing"})
                 continue
             verify = await verify_account(request, account.id)
-            results.append(
-                {"account_id": account.id, "ok": verify["ok"], "latency_ms": 0, "detail": verify["detail"]}
-            )
+            if isinstance(verify, JSONResponse):
+                results.append({"account_id": account.id, "ok": False, "latency_ms": 0, "detail": "verify failed"})
+            else:
+                results.append(
+                    {"account_id": account.id, "ok": verify["ok"], "latency_ms": 0, "detail": verify["detail"]}
+                )
     return {"results": results}
 
 
@@ -399,8 +402,8 @@ async def list_caps(request: Request) -> list[dict[str, Any]]:
     ]
 
 
-@router.put("/caps/{account_id}")
-async def set_cap(request: Request, account_id: int, body: CapIn) -> dict[str, Any]:
+@router.put("/caps/{account_id}", response_model=None)
+async def set_cap(request: Request, account_id: int, body: CapIn) -> dict[str, Any] | JSONResponse:
     state = _state(request)
     async with state.session_factory() as session:
         existing = (
@@ -506,8 +509,8 @@ class ReadIn(BaseModel):
     ids: list[int]
 
 
-@router.post("/notifications/read")
-async def notifications_read(request: Request, body: ReadIn) -> dict[str, Any]:
+@router.post("/notifications/read", response_model=None)
+async def notifications_read(request: Request, body: ReadIn) -> dict[str, Any] | JSONResponse:
     state = _state(request)
     async with state.session_factory() as session:
         await mark_read(session, body.ids)
@@ -633,7 +636,7 @@ async def export_data(request: Request) -> dict[str, Any]:
 async def import_data(request: Request, body: dict[str, Any]) -> dict[str, Any]:
     state = _state(request)
     async with state.session_factory() as session:
-        label_to_id = {}
+        label_to_id: dict[str, int] = {}
         for item in body.get("accounts", []):
             account = Account(
                 provider=item["provider"],
@@ -646,7 +649,7 @@ async def import_data(request: Request, body: dict[str, Any]) -> dict[str, Any]:
             session.add(account)
             await session.flush()
             label_to_id[item["label"]] = account.id
-        label_to_id_by_old = {}
+        label_to_id_by_old: dict[str, int] = {}
         for item in body.get("accounts", []):
             label_to_id_by_old.setdefault(item["label"], label_to_id[item["label"]])
         for item in body.get("pools", []):

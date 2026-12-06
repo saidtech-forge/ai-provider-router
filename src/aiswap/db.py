@@ -7,7 +7,7 @@ from pathlib import Path
 
 from platformdirs import user_data_dir
 from sqlalchemy import event, text
-from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 SCHEMA_VERSION = 1
 
@@ -39,11 +39,8 @@ def create_db(path: Path | None = None) -> AsyncEngine:
     return engine
 
 
-def make_sessionmaker(engine: AsyncEngine) -> async_sessionmaker:
-    from sqlalchemy.ext.asyncio import AsyncSession  # noqa: PLC0415
-    from sqlalchemy.orm import sessionmaker as _sm  # noqa: PLC0415
-
-    return _sm(bind=engine, class_=AsyncSession, expire_on_commit=False)  # type: ignore[return-value]
+def make_sessionmaker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
+    return async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
 
 
 async def init_db(engine: AsyncEngine) -> None:

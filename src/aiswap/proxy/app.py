@@ -42,8 +42,8 @@ def create_app(state: AppState) -> FastAPI:
     if state.static_dir is not None and (state.static_dir / "index.html").exists():
         app.mount("/", StaticFiles(directory=str(state.static_dir), html=True), name="spa")
 
-    @app.get("/{full_path:path}", include_in_schema=False)
-    async def spa_fallback(full_path: str) -> FileResponse:
+    @app.get("/{full_path:path}", include_in_schema=False, response_model=None)
+    async def spa_fallback(full_path: str) -> FileResponse | JSONResponse:
         if state.static_dir and (state.static_dir / "index.html").exists():
             return FileResponse(state.static_dir / "index.html")
         return JSONResponse({"detail": "dashboard not built"}, status_code=404)

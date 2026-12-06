@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from aiswap import cooldown as cooldown_mod
 from aiswap import ledger
 from aiswap.config import Settings
-from aiswap.models import Account, Cooldown, PoolEntry
+from aiswap.models import Account, AccountQuota, Cooldown, PoolEntry
 from aiswap.notifier import cap_notification, swap_notification
 
 ELIGIBLE_STATES = {"active", "unverified", "unhealthy", "cooling"}
@@ -114,7 +114,7 @@ async def pick_account(
     return None
 
 
-async def _apply_breach(session: AsyncSession, account: Account, quota) -> None:
+async def _apply_breach(session: AsyncSession, account: Account, quota: AccountQuota) -> None:
     if quota.on_breach == "disable":
         account.state = "disabled"
         account.disabled_reason = f"{quota.kind} cap reached"

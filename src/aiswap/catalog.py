@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -63,7 +65,7 @@ async def mark_missing_retired(session: AsyncSession, provider: str, seen: set[s
     return retired
 
 
-async def refresh_openai_compat(session: AsyncSession, account: Account) -> tuple[int, str]:
+async def refresh_openai_compat(session: AsyncSession, account: Account) -> tuple[int, str]:  # noqa: PLR6301
     """Pull model list from an OpenAI-compatible base_url (mock/self-hosted/openrouter-style)."""
     if not account.base_url_override:
         return 0, "no base_url; provider-native refresh pending catalog-adapters milestone"
@@ -98,14 +100,14 @@ async def refresh_openai_compat(session: AsyncSession, account: Account) -> tupl
     return fresh, f"{len(seen)} models"
 
 
-async def refresh_all(session: AsyncSession) -> list[dict[str, str]]:
+async def refresh_all(session: AsyncSession) -> list[dict[str, Any]]:
     accounts = (await session.execute(select(Account))).scalars().all()
-    results: list[dict[str, str]] = []
+    results: list[dict[str, Any]] = []
     for account in accounts:
         try:
             fresh, detail = await refresh_openai_compat(session, account)
             session.add(CatalogSync(provider=account.provider, ran_at=iso_now(), result="ok", detail=detail))
-            results.append({"provider": account.provider, "result": "ok", "new": fresh, "detail": detail})
+            results.append({"provider": account.provider, "result": "ok", "new": str(fresh), "detail": detail})
         except Exception as exc:  # noqa: BLE001 — sync failures are recorded, not fatal
             session.add(
                 CatalogSync(provider=account.provider, ran_at=iso_now(), result="error", detail=str(exc)[:500])

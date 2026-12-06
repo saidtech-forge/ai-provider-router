@@ -17,7 +17,9 @@ LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
 
 
 class AppState:
-    def __init__(self, session_factory, settings: Settings, static_dir: Path | None) -> None:
+    def __init__(
+        self, session_factory: Any, settings: Settings, static_dir: Path | None
+    ) -> None:
         self.session_factory = session_factory
         self.settings = settings
         self.static_dir = static_dir

@@ -38,7 +38,7 @@ class Settings:
     proxy_token_hash: str = DEFAULTS["proxy_token_hash"]
 
     @staticmethod
-    def _coerce(key: str, value: Any) -> Any:  # noqa: PLR0911
+    def _coerce(key: str, value: Any) -> Any:  # type: ignore[misc]  # noqa: PLR0911
         if key == "port":
             return max(1, min(65535, int(value)))
         if key in {
@@ -69,13 +69,13 @@ class Settings:
         return cls(**fields)
 
 
-def _all_settings_query():
+def _all_settings_query() -> Any:
     from sqlalchemy import select  # noqa: PLC0415
 
     return select(Setting.key, Setting.value)
 
 
-async def set_setting(session: AsyncSession, key: str, value: Any) -> None:
+async def set_setting(session: AsyncSession, key: str, value: Any) -> None:  # noqa: ARG001
     if key not in DEFAULTS:
         msg = f"unknown setting: {key}"
         raise KeyError(msg)

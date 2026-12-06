@@ -25,7 +25,7 @@ def anthropic_request_to_payload(body: dict[str, Any]) -> dict[str, Any]:
             )
         messages.append({"role": message.get("role", "user"), "content": content})
     payload: dict[str, Any] = {
-        "model": body.get("model", ""),
+        "model": str(body.get("model", "")),
         "messages": messages,
         "max_tokens": body.get("max_tokens", 1024),
     }
@@ -55,7 +55,7 @@ def response_to_anthropic_message(
         "role": "assistant",
         "model": requested_model,
         "content": [{"type": "text", "text": text}],
-        "stop_reason": STOP_REASON_MAP.get(raw_stop, "end_turn"),
+        "stop_reason": STOP_REASON_MAP.get(str(raw_stop), "end_turn"),
         "stop_sequence": None,
         "usage": {
             "input_tokens": usage.get("tokens_in", 0),
@@ -66,7 +66,7 @@ def response_to_anthropic_message(
     }
 
 
-def _sse(event: str | None, data: dict[str, Any]) -> str:
+def _sse(event: object, data: dict[str, Any]) -> str:
     prefix = f"event: {event}\n" if event else ""
     return f"{prefix}data: {json.dumps(data, ensure_ascii=False)}\n\n"
 

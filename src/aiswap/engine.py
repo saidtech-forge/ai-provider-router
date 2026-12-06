@@ -144,7 +144,7 @@ async def next_chunk(
     if text:
         handle.chars_out += len(text)
     usage = getattr(chunk, "usage", None)
-    if usage is not None and getattr(usage, "total_tokens", 0):
+    if usage is not None and int(getattr(usage, "total_tokens", 0) or 0):
         handle.usage = usage_from_response(chunk)
     return chunk
 

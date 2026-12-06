@@ -100,7 +100,7 @@ class ChainRunner:
                     continue
                 served_model = engine.resolve_served_model(account, model)
                 latency = usage.pop("_latency_ms", 0)
-                estimated = usage.pop("estimated", False)
+                estimated = bool(usage.pop("estimated", False))
                 prices = await prices_for(session, account, served_model)
                 cost = ledger.compute_cost_micros(
                     prices,
@@ -220,7 +220,7 @@ class ChainRunner:
                             for line in adapter.delta_events(text):
                                 yield line
                         chunk_usage = getattr(chunk, "usage", None)
-                        if chunk_usage is not None and getattr(chunk_usage, "total_tokens", 0):
+                        if chunk_usage is not None and int(getattr(chunk_usage, "total_tokens", 0) or 0):
                             usage = engine.usage_from_response(chunk)
                 except engine.UpstreamError as exc:
                     interrupted = exc.reason
