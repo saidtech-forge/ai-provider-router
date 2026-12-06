@@ -96,7 +96,7 @@ async def test_scan_endpoint_imports_and_dedupes(app_client, session, mock_serve
     assert first.status_code == 200
     data = first.json()
     assert sorted(data["imported"]) == ["zai", "zai-coding-plan"]
-    assert any("spike pending" in n or "OAuth" in n or "subscription" in n for n in data["notes"])
+    assert any("Subscriptions" in n or "not routable" in n for n in data["notes"])
 
     second = await client.post("/api/accounts/scan")
     assert second.json()["imported"] == []

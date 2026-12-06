@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -13,6 +14,7 @@ from sqlalchemy import func, select
 from aiswap import catalog, ledger, secrets
 from aiswap import cooldown as cooldown_mod
 from aiswap import router as pool_router
+from aiswap import subscriptions as subscriptions_mod
 from aiswap.audit import audit
 from aiswap.config import DEFAULTS, Settings, set_setting
 from aiswap.models import (
@@ -31,7 +33,7 @@ router = APIRouter(prefix="/api", dependencies=[Depends(guard)])
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 OPENAI_COMPATIBLE = {"openrouter", "custom"}
-OAUTH_SPIKE_STATUS = "planned for v0.2 (OAuth feasibility spike)"
+OAUTH_SPIKE_STATUS = "ChatGPT sign-in available; Claude and Gemini plans are not routable (provider terms)"
 
 
 def _state(request: Request) -> Any:
@@ -127,6 +129,20 @@ async def doctor(request: Request) -> dict[str, Any]:
     return {"checks": checks}
 
 
+@router.get("/subscriptions")
+async def subscriptions(request: Request) -> list[dict[str, Any]]:
+    """Subscription logins found on this PC and what the gateway can do with each (no secrets)."""
+    state = _state(request)
+    async with state.session_factory() as session:
+        providers = set(
+            (await session.execute(select(Account.provider).where(Account.kind == "oauth_subscription")))
+            .scalars()
+            .all()
+        )
+    found = await asyncio.to_thread(subscriptions_mod.detect, providers)
+    return [item.as_dict() for item in found]
+
+
 class AccountIn(BaseModel):
     provider: str
     label: str
@@ -173,7 +189,7 @@ async def add_account(request: Request, body: AccountIn) -> dict[str, Any] | JSO
             return JSONResponse({"detail": f"label '{body.label}' already exists"}, status_code=409)
         if body.kind == "oauth_subscription":
             return JSONResponse(
-                {"detail": f"subscription logins are {OAUTH_SPIKE_STATUS}"}, status_code=422
+                {"detail": "connect a subscription with POST /api/subscriptions/chatgpt/login"}, status_code=422
             )
         if not body.api_key:
             return JSONResponse({"detail": "api_key required"}, status_code=422)

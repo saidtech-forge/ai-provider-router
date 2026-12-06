@@ -20,6 +20,7 @@ dependencies = [
     "ulid-py>=1.1",
     "pystray>=0.19 ; sys_platform == 'win32'",
     "pillow>=11",
+    "pyjwt[crypto]>=2.9",
 ]
 
 [project.scripts]

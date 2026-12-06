@@ -59,7 +59,7 @@ async def test_oauth_gated(app_client):
         json={"provider": "anthropic", "label": "claude-pro", "kind": "oauth_subscription"},
     )
     assert response.status_code == 422
-    assert "v0.2" in response.json()["detail"]
+    assert "/api/subscriptions/chatgpt/login" in response.json()["detail"]
 
 
 async def test_disabled_account_skipped_in_routing(app_client, session: AsyncSession, mock_server):

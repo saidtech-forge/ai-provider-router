@@ -57,7 +57,7 @@ test('oauth kind requires tos acknowledgement before submit', async ({ page }) =
   await page.getByTestId('add-account-btn').click()
 
   await page.getByTestId('add-kind').selectOption('oauth')
-  await expect(page.getByText('unsupported until the feasibility spike')).toBeVisible()
+  await expect(page.getByText('connected from the Subscriptions panel')).toBeVisible()
   await expect(page.getByTestId('add-submit')).toBeDisabled()
 
   await page.getByTestId('tos-checkbox').check()
