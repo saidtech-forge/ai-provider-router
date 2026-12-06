@@ -1,0 +1,205 @@
+import { HttpResponse, http, type JsonBodyType } from 'msw'
+import {
+  accounts,
+  caps,
+  catalog,
+  clients,
+  doctor,
+  notifications,
+  pools,
+  settings,
+  status,
+  usage,
+  usageEvents,
+} from './data'
+import type { Account } from '../types'
+
+declare global {
+  interface Window {
+    __poolPuts?: unknown[]
+    __createdAccounts?: unknown[]
+    __verifyCalls?: string[]
+    __deletedAccounts?: string[]
+  }
+}
+
+const ok = <T extends JsonBodyType>(body: T, status = 200) => HttpResponse.json(body, { status })
+
+export const handlers = [
+  http.get('*/api/status', () => ok(status)),
+
+  http.get('*/api/doctor', () => ok(doctor)),
+
+  http.get('*/api/accounts', () => ok(accounts)),
+
+  http.post('*/api/accounts', async ({ request }) => {
+    const body = (await request.json()) as {
+      provider: string
+      label: string
+      kind: string
+      api_key?: string
+    }
+    if (!body.label || !body.provider) {
+      return HttpResponse.json({ detail: 'provider and label are required' }, { status: 400 })
+    }
+    if (body.kind === 'oauth') {
+      return HttpResponse.json(
+        { detail: 'oauth kind requires an acknowledged tos (spike pending)' },
+        { status: 422 },
+      )
+    }
+    const account: Account = {
+      id: `acct-${String(accounts.length + 1).padStart(2, '0')}`,
+      provider: body.provider,
+      label: body.label,
+      kind: body.kind as Account['kind'],
+      state: 'active',
+      disabled_reason: null,
+      tos_ack: false,
+      quotas: [],
+    }
+    accounts.push(account)
+    ;(window.__createdAccounts ??= []).push(body)
+    return ok(account, 201)
+  }),
+
+  http.patch('*/api/accounts/:id', async ({ request, params }) => {
+    const id = params.id as string
+    const acct = accounts.find((a) => a.id === id)
+    if (!acct) return HttpResponse.json({ detail: 'account not found' }, { status: 404 })
+    const body = (await request.json()) as {
+      label?: string
+      enabled?: boolean
+      tos_ack?: boolean
+    }
+    if (body.label !== undefined) acct.label = body.label
+    if (body.tos_ack !== undefined) acct.tos_ack = body.tos_ack
+    if (body.enabled !== undefined) {
+      acct.state = body.enabled ? 'active' : 'disabled'
+      acct.disabled_reason = body.enabled ? null : 'manually disabled'
+    }
+    return ok(acct)
+  }),
+
+  http.delete('*/api/accounts/:id', ({ params, request }) => {
+    const id = params.id as string
+    const confirm = new URL(request.url).searchParams.get('confirm')
+    if (confirm !== 'true') {
+      return HttpResponse.json({ detail: 'confirm=true required' }, { status: 400 })
+    }
+    const idx = accounts.findIndex((a) => a.id === id)
+    if (idx === -1) return HttpResponse.json({ detail: 'account not found' }, { status: 404 })
+    accounts.splice(idx, 1)
+    ;(window.__deletedAccounts ??= []).push(id)
+    return new HttpResponse(null, { status: 204 })
+  }),
+
+  http.post('*/api/accounts/:id/verify', ({ params }) => {
+    const id = params.id as string
+    ;(window.__verifyCalls ??= []).push(id)
+    if (id === 'acct-03') return ok({ ok: false, detail: '401 unauthorized — invalid api key' })
+    return ok({ ok: true, detail: 'reachable, 190 ms' })
+  }),
+
+  http.get('*/api/pools', () => ok(pools)),
+
+  http.put('*/api/pools/:group', async ({ request, params }) => {
+    const group = params.group as string
+    const body = (await request.json()) as {
+      entries: { account_id: string; position: number; preferred: boolean }[]
+    }
+    const pool = pools.find((p) => p.group_name === group)
+    if (!pool) return HttpResponse.json({ detail: 'pool not found' }, { status: 404 })
+    ;(window.__poolPuts ??= []).push({ group, entries: body.entries })
+    pool.entries = body.entries.map((e) => {
+      const acct = accounts.find((a) => a.id === e.account_id)
+      return {
+        ...e,
+        label: acct?.label ?? e.account_id,
+        provider: acct?.provider ?? 'unknown',
+        state: acct?.state ?? 'disabled',
+      }
+    })
+    return ok(pool)
+  }),
+
+  http.delete('*/api/pools/:group', ({ params }) => {
+    const group = params.group as string
+    const idx = pools.findIndex((p) => p.group_name === group)
+    if (idx === -1) return HttpResponse.json({ detail: 'pool not found' }, { status: 404 })
+    pools.splice(idx, 1)
+    return new HttpResponse(null, { status: 204 })
+  }),
+
+  http.post('*/api/pools/:group/test', ({ params }) => {
+    const group = params.group as string
+    const pool = pools.find((p) => p.group_name === group)
+    if (!pool) return HttpResponse.json({ detail: 'pool not found' }, { status: 404 })
+    return ok({
+      results: pool.entries.map((e) => ({
+        account_id: e.account_id,
+        ok: e.state === 'active',
+        latency_ms: e.state === 'active' ? 210 : 0,
+        detail:
+          e.state === 'active'
+            ? 'tiny completion succeeded'
+            : e.state === 'cooling'
+              ? '429 rate_limited — in cooldown'
+              : 'account disabled — skipped',
+      })),
+    })
+  }),
+
+  http.get('*/api/usage', ({ request }) => {
+    const url = new URL(request.url)
+    const aggregate = url.searchParams.get('aggregate') === 'month' ? 'month' : 'day'
+    const from = url.searchParams.get('from')
+    const to = url.searchParams.get('to')
+    let resp = usage(aggregate, 14)
+    if (from || to) {
+      const days = from
+        ? Math.max(
+            1,
+            Math.round((Date.now() - new Date(from).getTime()) / 86_400_000),
+          )
+        : 14
+      resp = usage(aggregate, Math.min(days, 30))
+    }
+    return ok(resp)
+  }),
+
+  http.get('*/api/usage/events', () => ok({ rows: usageEvents })),
+
+  http.get('*/api/notifications', () => ok(notifications)),
+
+  http.post('*/api/notifications/read', async ({ request }) => {
+    const body = (await request.json()) as { ids: string[] }
+    for (const n of notifications) if (body.ids.includes(n.id)) n.read = true
+    return new HttpResponse(null, { status: 204 })
+  }),
+
+  http.get('*/api/caps', () => ok(caps)),
+
+  http.put('*/api/caps/:accountId', async ({ request, params }) => {
+    const id = params.accountId as string
+    const body = (await request.json()) as { kind: string; limit_value: number; on_breach: string }
+    caps[id] = body
+    const acct = accounts.find((a) => a.id === id)
+    if (acct) {
+      acct.quotas = [{ ...body, kind: body.kind as 'requests' | 'tokens' | 'cost', on_breach: body.on_breach as 'demote' | 'disable' }]
+    }
+    return ok(body)
+  }),
+
+  http.get('*/api/settings', () => ok(settings)),
+
+  http.patch('*/api/settings', async ({ request }) => {
+    const body = (await request.json()) as Partial<typeof settings>
+    Object.assign(settings, body)
+    return ok(settings)
+  }),
+
+  http.get('*/api/catalog', () => ok(catalog)),
+
+  http.get('*/api/clients', () => ok(clients)),
+]

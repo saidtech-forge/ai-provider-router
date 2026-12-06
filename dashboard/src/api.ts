@@ -1,0 +1,117 @@
+import type {
+  Account,
+  CapPut,
+  CatalogModel,
+  ClientsResponse,
+  DoctorResponse,
+  Notification,
+  Pool,
+  Settings,
+  StatusResponse,
+  UsageEventsResponse,
+  UsageResponse,
+} from './types'
+
+const TOKEN_KEY = 'aiswap_token'
+
+export function getToken(): string {
+  return localStorage.getItem(TOKEN_KEY) ?? ''
+}
+
+export function setToken(token: string): void {
+  localStorage.setItem(TOKEN_KEY, token)
+}
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    detail: string,
+  ) {
+    super(detail)
+    this.name = 'ApiError'
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {
+    ...(init?.headers as Record<string, string> | undefined),
+    Authorization: `Bearer ${getToken()}`,
+  }
+  if (init?.body !== undefined) headers['Content-Type'] = 'application/json'
+  const res = await fetch(path, { ...init, headers })
+  if (!res.ok) {
+    let detail = `${res.status}`
+    try {
+      const body = (await res.json()) as { detail?: string }
+      if (typeof body.detail === 'string') detail = body.detail
+    } catch {
+      /* non-json error body */
+    }
+    throw new ApiError(res.status, detail)
+  }
+  if (res.status === 204) return undefined as T
+  return (await res.json()) as T
+}
+
+const json = (body: unknown): string => JSON.stringify(body)
+
+export const api = {
+  status: () => request<StatusResponse>('/api/status'),
+  doctor: () => request<DoctorResponse>('/api/doctor'),
+  accounts: () => request<Account[]>('/api/accounts'),
+  createAccount: (body: {
+    provider: string
+    label: string
+    kind: Account['kind']
+    api_key?: string
+  }) => request<Account>('/api/accounts', { method: 'POST', body: json(body) }),
+  patchAccount: (
+    id: string,
+    body: Partial<Pick<Account, 'label' | 'tos_ack'>> & { enabled?: boolean },
+  ) => request<Account>(`/api/accounts/${id}`, { method: 'PATCH', body: json(body) }),
+  deleteAccount: (id: string) =>
+    request<void>(`/api/accounts/${id}?confirm=true`, { method: 'DELETE' }),
+  verifyAccount: (id: string) =>
+    request<{ ok: boolean; detail: string }>(`/api/accounts/${id}/verify`, { method: 'POST' }),
+  pools: () => request<Pool[]>('/api/pools'),
+  putPool: (
+    group: string,
+    entries: { account_id: string; position: number; preferred: boolean }[],
+  ) => request<Pool>(`/api/pools/${group}`, { method: 'PUT', body: json({ entries }) }),
+  deletePool: (group: string) => request<void>(`/api/pools/${group}`, { method: 'DELETE' }),
+  testPool: (group: string) =>
+    request<{ results: { account_id: string; ok: boolean; latency_ms: number; detail: string }[] }>(
+      `/api/pools/${group}/test`,
+      { method: 'POST' },
+    ),
+  usage: (params: {
+    group?: string
+    account?: string
+    from?: string
+    to?: string
+    aggregate?: 'day' | 'month'
+  }) => {
+    const qs = new URLSearchParams()
+    for (const [k, v] of Object.entries(params)) if (v) qs.set(k, v)
+    const suffix = qs.toString()
+    return request<UsageResponse>(`/api/usage${suffix ? `?${suffix}` : ''}`)
+  },
+  usageEvents: (params: { limit?: number; offset?: number }) => {
+    const qs = new URLSearchParams()
+    if (params.limit !== undefined) qs.set('limit', String(params.limit))
+    if (params.offset !== undefined) qs.set('offset', String(params.offset))
+    const suffix = qs.toString()
+    return request<UsageEventsResponse>(`/api/usage/events${suffix ? `?${suffix}` : ''}`)
+  },
+  notifications: () => request<Notification[]>('/api/notifications'),
+  readNotifications: (ids: string[]) =>
+    request<void>('/api/notifications/read', { method: 'POST', body: json({ ids }) }),
+  caps: () => request<Record<string, CapPut>>('/api/caps'),
+  putCap: (accountId: string, body: CapPut) =>
+    request<CapPut>(`/api/caps/${accountId}`, { method: 'PUT', body: json(body) }),
+  settings: () => request<Settings>('/api/settings'),
+  patchSettings: (body: Partial<Settings>) =>
+    request<Settings>('/api/settings', { method: 'PATCH', body: json(body) }),
+  catalog: () => request<CatalogModel[]>('/api/catalog?status=new'),
+  clients: () => request<ClientsResponse>('/api/clients'),
+}

@@ -1,0 +1,42 @@
+import { useEffect } from 'react'
+import { Layout, useDocumentDirection } from './components/Layout'
+import { Accounts } from './pages/Accounts'
+import { Notifications } from './pages/Notifications'
+import { Pools } from './pages/Pools'
+import { Settings } from './pages/Settings'
+import { Status } from './pages/Status'
+import { Usage } from './pages/Usage'
+import { useUI } from './store'
+
+function ActivePage() {
+  const page = useUI((s) => s.page)
+  switch (page) {
+    case 'accounts':
+      return <Accounts />
+    case 'pools':
+      return <Pools />
+    case 'usage':
+      return <Usage />
+    case 'notifications':
+      return <Notifications />
+    case 'settings':
+      return <Settings />
+    default:
+      return <Status />
+  }
+}
+
+export function App() {
+  useDocumentDirection()
+  const setPage = useUI((s) => s.setPage)
+  useEffect(() => {
+    const onHash = () => setPage(useUI.getState().page)
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [setPage])
+  return (
+    <Layout>
+      <ActivePage />
+    </Layout>
+  )
+}

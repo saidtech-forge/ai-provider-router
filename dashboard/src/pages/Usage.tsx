@@ -1,0 +1,216 @@
+import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
+import { api } from '../api'
+import { btn, Card, ErrorBox, inputCls, labelCls, Loading, PageHeader } from '../components/ui'
+import { useT } from '../i18n'
+import { formatCostMicros, formatNumber, formatTimestamp } from '../lib/format'
+import { useUI } from '../store'
+
+type Range = 7 | 14 | 30
+
+function isoDaysAgo(n: number): string {
+  const d = new Date()
+  d.setDate(d.getDate() - n)
+  return d.toISOString().slice(0, 10)
+}
+
+export function Usage() {
+  const t = useT()
+  const locale = useUI((s) => s.locale)
+  const [group, setGroup] = useState('')
+  const [account, setAccount] = useState('')
+  const [aggregate, setAggregate] = useState<'day' | 'month'>('day')
+  const [range, setRange] = useState<Range>(14)
+
+  const poolsQ = useQuery({ queryKey: ['pools'], queryFn: api.pools })
+  const accountsQ = useQuery({ queryKey: ['accounts'], queryFn: api.accounts })
+
+  const usageQ = useQuery({
+    queryKey: ['usage', group, account, aggregate, range],
+    queryFn: () =>
+      api.usage({
+        group: group || undefined,
+        account: account || undefined,
+        from: isoDaysAgo(range - 1),
+        to: isoDaysAgo(0),
+        aggregate,
+      }),
+  })
+
+  const eventsQ = useQuery({ queryKey: ['usage-events'], queryFn: () => api.usageEvents({ limit: 20 }) })
+
+  if (poolsQ.isLoading || accountsQ.isLoading) return <Loading />
+  const totals = usageQ.data?.totals
+
+  const chartData = (usageQ.data?.rows ?? []).map((r) => ({
+    bucket: r.bucket.slice(aggregate === 'day' ? 5 : 0),
+    requests: r.requests,
+    costUsd: r.cost_micros / 1_000_000,
+  }))
+
+  return (
+    <div>
+      <PageHeader title={t('usage.title')} subtitle={t('usage.subtitle')} />
+
+      <div className="mb-4 flex flex-wrap items-end gap-3 border border-edge bg-panel p-3">
+        <div>
+          <label className={labelCls} htmlFor="u-group">{t('usage.group')}</label>
+          <select id="u-group" data-testid="usage-group" className={inputCls} value={group} onChange={(e) => setGroup(e.target.value)}>
+            <option value="">{t('common.all')}</option>
+            {(poolsQ.data ?? []).map((p) => (
+              <option key={p.group_name} value={p.group_name}>{p.group_name}</option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className={labelCls} htmlFor="u-account">{t('usage.account')}</label>
+          <select id="u-account" data-testid="usage-account" className={inputCls} value={account} onChange={(e) => setAccount(e.target.value)}>
+            <option value="">{t('common.all')}</option>
+            {(accountsQ.data ?? []).map((a) => (
+              <option key={a.id} value={a.id}>{a.label}</option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className={labelCls} htmlFor="u-aggregate">{t('usage.aggregate')}</label>
+          <select id="u-aggregate" className={inputCls} value={aggregate} onChange={(e) => setAggregate(e.target.value as 'day' | 'month')}>
+            <option value="day">{t('usage.day')}</option>
+            <option value="month">{t('usage.month')}</option>
+          </select>
+        </div>
+        <div>
+          <span className={labelCls}>{t('usage.day')}</span>
+          <div className="flex gap-1" role="group" aria-label="range">
+            {([7, 14, 30] as Range[]).map((r) => (
+              <button
+                key={r}
+                type="button"
+                aria-pressed={range === r}
+                data-testid={`range-${r}`}
+                className={`${btn} ${range === r ? 'border-cyan text-cyan' : ''}`}
+                onClick={() => setRange(r)}
+              >
+                {r === 7 ? t('usage.range7') : r === 14 ? t('usage.range14') : t('usage.range30')}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {usageQ.isLoading && <Loading />}
+      {usageQ.isError && <ErrorBox message={String(usageQ.error)} onRetry={() => usageQ.refetch()} />}
+
+      {totals && (
+        <>
+          <div className="grid gap-3 md:grid-cols-5" data-testid="totals">
+            {(
+              [
+                ['usage.requests', formatNumber(totals.requests, locale)],
+                ['usage.tokens_in', formatNumber(totals.tokens_in, locale)],
+                ['usage.tokens_out', formatNumber(totals.tokens_out, locale)],
+                ['usage.cost', formatCostMicros(totals.cost_micros, locale)],
+                ['usage.failovers', formatNumber(totals.failovers, locale)],
+              ] as const
+            ).map(([key, value]) => (
+              <div key={key} className="border border-edge bg-panel p-3">
+                <div className="text-[11px] uppercase tracking-wider text-dim">{t(key)}</div>
+                <div data-testid={`total-${key.split('.')[1]}`} className="mt-1 text-lg text-fg">{value}</div>
+              </div>
+            ))}
+          </div>
+
+          <Card className="mt-4">
+            <div className="h-64" data-testid="usage-chart">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={chartData} margin={{ top: 8, right: 8, bottom: 0, left: 8 }}>
+                  <defs>
+                    <pattern id="reqFill" width="4" height="4" patternUnits="userSpaceOnUse">
+                      <rect width="4" height="4" fill="transparent" />
+                      <line x1="0" y1="4" x2="4" y2="0" stroke="#22d3ee" strokeWidth="1" opacity="0.25" />
+                    </pattern>
+                  </defs>
+                  <CartesianGrid stroke="#1e2836" strokeDasharray="3 3" />
+                  <XAxis dataKey="bucket" tick={{ fill: '#8b98a8', fontSize: 11 }} tickLine={false} axisLine={{ stroke: '#1e2836' }} />
+                  <YAxis yAxisId="req" tick={{ fill: '#8b98a8', fontSize: 11 }} tickLine={false} axisLine={{ stroke: '#1e2836' }} width={40} />
+                  <YAxis yAxisId="cost" orientation="right" tick={{ fill: '#8b98a8', fontSize: 11 }} tickLine={false} axisLine={false} width={44} />
+                  <Tooltip
+                    contentStyle={{ background: '#10161f', border: '1px solid #1e2836', fontFamily: 'inherit', fontSize: 12 }}
+                    labelStyle={{ color: '#d7e2ee' }}
+                    itemStyle={{ color: '#22d3ee' }}
+                  />
+                  <Area yAxisId="req" type="stepAfter" dataKey="requests" stroke="#22d3ee" fill="url(#reqFill)" strokeWidth={1.5} />
+                  <Area yAxisId="cost" type="monotone" dataKey="costUsd" stroke="#4ade80" fill="transparent" strokeWidth={1} strokeDasharray="4 3" />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          </Card>
+        </>
+      )}
+
+      <Card title={t('usage.events')} className="mt-4">
+        {eventsQ.isLoading && <Loading />}
+        {eventsQ.isError && <ErrorBox message={String(eventsQ.error)} />}
+        {eventsQ.data && eventsQ.data.rows.length === 0 && <p className="text-muted">{t('usage.no_events')}</p>}
+        {eventsQ.data && eventsQ.data.rows.length > 0 && (
+          <div className="overflow-x-auto">
+            <table className="w-full text-[13px]">
+              <thead>
+                <tr className="border-b border-edge text-[11px] uppercase tracking-wider text-dim">
+                  <th className="py-2 pe-3 text-start">{t('usage.col_ts')}</th>
+                  <th className="py-2 pe-3 text-start">{t('usage.col_account')}</th>
+                  <th className="py-2 pe-3 text-start">{t('usage.col_pool')}</th>
+                  <th className="py-2 pe-3 text-start">{t('usage.col_model')}</th>
+                  <th className="py-2 pe-3 text-start">{t('usage.col_status')}</th>
+                  <th className="py-2 pe-3 text-start">{t('usage.col_chain')}</th>
+                  <th className="py-2 pe-3 text-start">{t('usage.cost')}</th>
+                  <th className="py-2 pe-3 text-start">{t('usage.col_latency')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {eventsQ.data.rows.map((ev, i) => (
+                  <tr key={`${ev.ts}-${i}`} data-testid="usage-event" className="border-b border-edge/60">
+                    <td className="py-2 pe-3 text-muted">{formatTimestamp(ev.ts, locale)}</td>
+                    <td className="py-2 pe-3 text-fg">{ev.account_label}</td>
+                    <td className="py-2 pe-3 text-muted">{ev.pool}</td>
+                    <td className="py-2 pe-3 text-muted">{ev.requested_model}</td>
+                    <td className="py-2 pe-3">
+                      <span
+                        data-testid={`event-status-${ev.status}`}
+                        className={`border px-1.5 py-0.5 text-[11px] uppercase ${
+                          ev.status === 'ok'
+                            ? 'border-green/40 text-green'
+                            : ev.status === 'failover'
+                              ? 'border-amber/40 text-amber'
+                              : 'border-red/50 text-red'
+                        }`}
+                      >
+                        {ev.status}
+                        {ev.estimated && (
+                          <span className="ms-1 border border-dim/50 px-1 text-dim" title="estimated">
+                            E
+                          </span>
+                        )}
+                      </span>
+                    </td>
+                    <td className="py-2 pe-3 text-muted">{ev.failover_chain}</td>
+                    <td className="py-2 pe-3 text-fg">{formatCostMicros(ev.cost_micros, locale)}</td>
+                    <td className="py-2 pe-3 text-muted">{formatNumber(ev.latency_ms, locale)}ms</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  )
+}

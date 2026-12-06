@@ -1,0 +1,155 @@
+export type Locale = 'en' | 'ar'
+
+export type AccountKind = 'api_key' | 'oauth'
+
+export type AccountState =
+  | 'active'
+  | 'cooling'
+  | 'disabled'
+  | 'quota_exhausted'
+  | 'token_expired'
+  | 'unsupported'
+
+export interface AccountSummary {
+  id: string
+  provider: string
+  label: string
+  kind: AccountKind
+  state: AccountState
+  disabled_reason: string | null
+}
+
+export interface Cooldown {
+  account_id: string
+  remaining_s: number
+  reason: string
+}
+
+export interface StatusResponse {
+  version: string
+  proxy_up: boolean
+  port: number
+  accounts: AccountSummary[]
+  cooldowns: Cooldown[]
+  catalog_freshness: string
+  oauth_support: 'spike_pending'
+}
+
+export interface DoctorCheck {
+  name: string
+  ok: boolean
+  detail: string
+}
+
+export interface DoctorResponse {
+  checks: DoctorCheck[]
+}
+
+export interface Quota {
+  kind: 'requests' | 'tokens' | 'cost'
+  limit_value: number
+  on_breach: 'demote' | 'disable'
+}
+
+export interface Account extends AccountSummary {
+  tos_ack: boolean
+  quotas: Quota[]
+}
+
+export interface PoolEntry {
+  account_id: string
+  position: number
+  preferred: boolean
+  label: string
+  provider: string
+  state: AccountState
+}
+
+export interface PoolSuggestion {
+  provider: string
+  model_id: string
+}
+
+export interface Pool {
+  group_name: string
+  entries: PoolEntry[]
+  suggestions: PoolSuggestion[]
+}
+
+export interface UsageRow {
+  bucket: string
+  requests: number
+  tokens_in: number
+  tokens_out: number
+  cost_micros: number
+  failovers: number
+}
+
+export interface UsageTotals {
+  requests: number
+  tokens_in: number
+  tokens_out: number
+  cost_micros: number
+  failovers: number
+}
+
+export interface UsageResponse {
+  rows: UsageRow[]
+  totals: UsageTotals
+}
+
+export interface UsageEvent {
+  ts: string
+  account_label: string
+  pool: string
+  requested_model: string
+  status: string
+  estimated: boolean
+  attempt_count: number
+  failover_chain: string
+  cost_micros: number
+  latency_ms: number
+}
+
+export interface UsageEventsResponse {
+  rows: UsageEvent[]
+}
+
+export type NotificationKind = 'failover' | 'cooldown' | 'quota' | 'health' | 'catalog'
+
+export interface Notification {
+  id: string
+  ts: string
+  kind: NotificationKind
+  title: string
+  detail: string
+  read: boolean
+}
+
+export interface CapPut {
+  kind: Quota['kind']
+  limit_value: number
+  on_breach: Quota['on_breach']
+}
+
+export interface Settings {
+  port: number
+  locale: Locale
+  retention_days: number
+  chain_depth: number
+  timeouts: { connect_s: number; first_byte_s: number; idle_s: number }
+}
+
+export interface CatalogModel {
+  provider: string
+  model_id: string
+  display_name: string
+  status: 'new' | 'known' | 'retired'
+  price_in_micros: number
+  price_out_micros: number
+}
+
+export interface ClientsResponse {
+  snippets: { tool: string; config: string }[]
+  limitations: { app: string; status: string; note: string }[]
+}
