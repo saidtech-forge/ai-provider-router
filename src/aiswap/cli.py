@@ -78,8 +78,6 @@ def init() -> None:
             account.secret_refs = secrets.refs_for(account.id, ["api_key"])
             secrets.set_secret(account.id, "api_key", api_key)
             session.add(account)
-            model = Prompt.ask("Model/group to route (e.g. gpt-5.1)")
-            session.add(PoolEntry(group_name=model, position=1, account_id=account.id, preferred=True))
             await session.commit()
 
         # PC scan: import everything else found, zero effort (owner requirement)
@@ -103,7 +101,8 @@ def init() -> None:
             for note in result.notes:
                 console.print(f"[yellow]{note}[/yellow]")
         console.print("[green]Done.[/green] Point tools at http://127.0.0.1:8787/v1")
-        console.print("Run `aiswap clients` for copy-paste snippets.")
+        console.print("Any model your accounts list is routed automatically (the catalogue refreshes at startup).")
+        console.print("Run `aiswap configure all` to wire your tools, or `aiswap clients` for snippets.")
 
     asyncio.run(_init())
 
@@ -272,7 +271,10 @@ def accounts_enable(account_id: int, disable: bool = typer.Option(False, "--disa
     asyncio.run(_toggle())
 
 
-pools_app = typer.Typer(help="model pools / sequences", no_args_is_help=True)
+pools_app = typer.Typer(
+    help="pin an explicit account order for one model (optional: routing is automatic)",
+    no_args_is_help=True,
+)
 app.add_typer(pools_app, name="pools")
 
 
@@ -281,6 +283,7 @@ def pools_set(
     group: str,
     order: str = typer.Option(..., help="comma-separated account labels in priority order"),
 ) -> None:
+    """Pin an explicit account order for one model; without a pin it is routed automatically."""
     labels = [x.strip() for x in order.split(",") if x.strip()]
 
     async def _set() -> None:
@@ -396,10 +399,12 @@ def usage_show(
     if as_json:
         console.print_json(json.dumps(data))
     else:
-        console.print(
-            f"requests: {data['requests']}  tokens: {data['tokens_in']}/{data['tokens_out']}  "
+        cost = (
             f"est. cost: ${data['cost_usd']:.4f}"
+            if data["cost_micros"]
+            else "cost: not tracked yet (model prices are not loaded)"
         )
+        console.print(f"requests: {data['requests']}  tokens: {data['tokens_in']}/{data['tokens_out']}  {cost}")
         for swap in data["recent_swaps"]:
             console.print(f"  swap {swap['ts'][:16]} {swap['title']} ({swap['detail']})")
 
@@ -559,17 +564,15 @@ app.add_typer(configure_app, name="configure")
 
 
 def _pools_for_config() -> list[str]:
-    async def _pools() -> list[str]:
+    """Model ids a tool can pick: everything the catalogue lists plus pinned pool names."""
+    from aiswap.catalog import routable_models  # noqa: PLC0415
+
+    async def _models() -> list[str]:
         sm = _sessionmaker()
         async with sm() as session:
-            rows = (
-                await session.execute(
-                    select(PoolEntry.group_name).distinct().order_by(PoolEntry.group_name)
-                )
-            ).scalars().all()
-            return list(rows)
+            return [model_id for model_id, _display in await routable_models(session)]
 
-    return asyncio.run(_pools())
+    return asyncio.run(_models())
 
 
 @configure_app.command("claude-code")

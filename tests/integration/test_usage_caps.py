@@ -37,7 +37,7 @@ async def test_monthly_cap_demotes_account(app_client, session: AsyncSession, mo
     account = await seed_account(session, mock_server, "acc-capped", "key-ok", 1)
     session.add(AccountQuota(account_id=account.id, kind="monthly_usd", limit_value=1, on_breach="disable"))
     session.add(
-        CatalogEntry(provider="openai", model_id="mock-ok", price_in_micros=1000, price_out_micros=1000)
+        CatalogEntry(provider="acc-capped", model_id="mock-ok", price_in_micros=1000, price_out_micros=1000)
     )
     await session.commit()
     await client.post(
@@ -57,6 +57,41 @@ async def test_monthly_cap_demotes_account(app_client, session: AsyncSession, mo
             await fresh.execute(select(Notification).where(Notification.kind == "cap"))
         ).scalars().all()
         assert caps_alerts
+
+
+async def test_unknown_cap_kind_is_rejected(app_client, session, mock_server):
+    client, _sm = app_client
+    account = await seed_account(session, mock_server, "acc-ok", "key-ok", 1)
+    await session.commit()
+    rejected = await client.put(
+        f"/api/caps/{account.id}", json={"kind": "requests", "limit_value": 5, "on_breach": "demote"}
+    )
+    assert rejected.status_code == 422
+    accepted = await client.put(
+        f"/api/caps/{account.id}",
+        json={"kind": "monthly_usd", "limit_value": 10_000_000, "on_breach": "demote"},
+    )
+    assert accepted.status_code == 200
+    assert [cap["kind"] for cap in (await client.get("/api/caps")).json()] == ["monthly_usd"]
+
+
+async def test_unknown_stored_cap_kind_is_not_treated_as_spend(app_client, session, mock_server):
+    """A kind the gateway does not understand must never act as a monthly dollar cap."""
+    client, sm = app_client
+    account = await seed_account(session, mock_server, "acc-capped", "key-ok", 1)
+    session.add(
+        CatalogEntry(provider="acc-capped", model_id="mock-ok", price_in_micros=1000, price_out_micros=1000)
+    )
+    session.add(AccountQuota(account_id=account.id, kind="requests", limit_value=1, on_breach="disable"))
+    await session.commit()
+    for _ in range(2):
+        response = await client.post(
+            "/v1/chat/completions",
+            json={"model": "mock-ok", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert response.status_code == 200
+    async with sm() as fresh:
+        assert (await fresh.get(Account, account.id)).state == "active"
 
 
 async def test_management_write_during_traffic(engine, mock_server):

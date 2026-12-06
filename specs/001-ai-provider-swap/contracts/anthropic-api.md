@@ -27,4 +27,4 @@ Errors before any byte: Anthropic error envelope `{"type":"error","error":{"type
 
 ## GET /v1/models
 
-Anthropic-flavored list: `{"data":[{"type":"model","id": …, "display_name": …}]}` — same aggregation/collision rule as OpenAI contract.
+Served by the shared `GET /v1/models` of the [OpenAI contract](openai-api.md): its entries also carry `type: "model"` and `display_name`, so Anthropic list clients read it unchanged.

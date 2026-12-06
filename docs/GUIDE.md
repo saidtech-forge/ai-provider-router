@@ -47,24 +47,36 @@ aiswap accounts list
   they require a per-provider feasibility check first. The system tells you this honestly;
   nothing pretends to work.
 
-## 4. Model pools — your swap sequences
+## 4. Models — automatic routing
 
-Pick the model once, order the accounts:
+You never define routes. A tool just asks for a model by name; the gateway sends the request
+to **every account whose catalogue lists that model**, tried in the order the accounts were
+added. If one account is rate-limited, out of quota or down, it moves to the next on its own
+and you get a notification:
+
+```
+swap  glm-5.3: zhipu-main → zhipu-backup (rate_limit)
+```
+
+- The catalogue (which account offers which model) refreshes at startup and daily;
+  `aiswap refresh` forces it.
+- `GET /v1/models` lists exactly the models you can request, so a tool's model picker only
+  ever shows routable names.
+- A model no account lists returns a clear `404 model_not_found`. A mistyped model name never
+  takes an account offline — only real account problems (rate limit, timeout, outage) do.
+- Accounts you do not want used for routing: disable them (`aiswap accounts enable <id> --disable`
+  or the dashboard toggle).
+
+**Pinning (optional).** To force an order for one model — for example your subscription first
+and the pay-as-you-go API only as a fallback:
 
 ```powershell
 aiswap pools set glm-5.3 --order zhipu-main,zhipu-backup,or-glm
 aiswap pools list
 ```
 
-Now any tool asking for `glm-5.3` is served by `zhipu-main`; if it rate-limits, the gateway
-**automatically** moves to `zhipu-backup`, then `or-glm`, and you get a notification:
-
-```
-swap  glm-5.3: zhipu-main → zhipu-backup (rate_limit)
-```
-
-Dashboard alternative: **Pools** page — drag to reorder, see suggestions from your catalog,
-"Test chain" walks every account.
+Dashboard: the **Pools** page shows pinned orders (reorder, remove, "test chain") and lists other
+models your accounts offer, each with a **pin order** button.
 
 ## 5. Point your tools at it — automatically
 
@@ -77,7 +89,7 @@ aiswap configure all
 | What it does | How |
 |---|---|
 | **Claude Code** — automatic | Writes `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN` into `~/.claude/settings.json` `env` block (your existing settings preserved; backup saved) |
-| **opencode** — automatic | Merges an `aiswap` provider into `~/.config/opencode/opencode.json` (`providers.aiswap`, OpenAI-compatible package); your pool names appear as models (`aiswap/glm-5.3`) |
+| **opencode** — automatic | Merges an `aiswap` provider into `~/.config/opencode/opencode.json` (`providers.aiswap`, OpenAI-compatible package); every model your accounts list appears as a model (`aiswap/glm-5.3`) |
 | **Continue** — automatic | Appends a managed models block to `~/.continue/config.yaml` |
 | **Cline / Roo / Kilo** — 30 s manual | They store keys in VS Code secret storage (not writable from outside): `aiswap configure vscode` prints the exact steps |
 | **ChatGPT desktop / Claude Desktop chat** | Not possible — their endpoints are hard-wired (honest limitation) |
@@ -99,8 +111,9 @@ Scanned sources: environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `
 opencode provider keys with the right base URLs), **Codex** `auth.json` (API key when present),
 **Claude** credentials (subscription logins are reported, not imported — see below).
 
-- Found keys are imported as `unverified` accounts (keyring-protected, **never routed until
-  you add them to a pool**) and shown on the dashboard Accounts page.
+- Found keys are imported as `unverified` accounts (keyring-protected) and shown on the
+  dashboard Accounts page. **They are used for routing as soon as they list a requested model**
+  — disable any account you do not want used.
 - The dashboard **Accounts → "scan PC"** button runs the same scan.
 - Subscription logins found on disk (ChatGPT/Codex, Claude Pro/Max OAuth) are reported as
   `OAuth spike pending (v0.2)` — honestly gated, never silently imported.
@@ -136,19 +149,25 @@ zero commands** — swaps happen and are announced; you watch the dashboard when
 
 ## 7. Usage, spend and caps
 
-- **Dashboard → Usage**: requests, tokens, estimated $ per day/month, per account/model,
-  failover counts. **CLI**: `aiswap usage show --json`.
-- **Caps** (dashboard → Accounts → caps, or API): per-account requests-per-minute,
-  daily or monthly $ limit. When a cap is hit the account is demoted to last place or
-  disabled (your choice) and you get an alert.
-- Estimates come from bundled per-token prices; rows where the provider didn't report
-  usage are flagged `estimated` so nothing silently undercounts.
+- **Dashboard → Usage**: requests, token counts, and failover counts per day/month and per
+  account/model. **CLI**: `aiswap usage show --json`.
+- **Dollar costs are not available yet.** The ledger records tokens, but model prices are not
+  loaded into the catalogue, so every request currently costs `$0` in the totals. Rows where the
+  provider did not report usage are flagged `estimated` so token counts never silently undercount.
+- **Caps** (dashboard → Accounts → caps, or API): the kinds are `requests / minute`,
+  `spend / day (USD)` and `spend / month (USD)`. When a cap is hit the account is demoted to last
+  place or disabled (your choice) and you get an alert.
+  - **Requests-per-minute caps are enforced.**
+  - **Spend caps are saved but cannot trigger yet**, because they depend on the dollar costs above.
+  - A cap kind the gateway does not know (for example one saved by an earlier version of the
+    dashboard) is shown as `not enforced` and never acts as a limit.
 
 ## 8. Model catalog (always current)
 
-A daily job refreshes each account's model list into your local catalog; brand-new models
-appear flagged **new** on the dashboard and become routable once you map them into a pool.
-`aiswap refresh` forces it now.
+A refresh at startup and a daily job pull each account's model list into your local catalog
+(Anthropic, OpenAI and OpenAI-compatible endpoints such as Z.AI or OpenRouter). Models are
+routable the moment an account lists them; a model stays flagged **new** until you pin it.
+`aiswap refresh` forces a refresh now.
 
 ## 9. Languages
 
@@ -174,7 +193,7 @@ the CLI follows the saved locale.
 |---|---|
 | Port already in use | `aiswap serve --port 8788`, or change it in dashboard → Settings |
 | Tool gets 401 | Re-copy the proxy token (dashboard → Settings → copy) |
-| Tool gets 404 model_not_found | Create the pool: `aiswap pools set <model> --order ...` |
+| Tool gets 404 model_not_found | No enabled account lists that model: check the name against `GET /v1/models`, or run `aiswap refresh` |
 | 429 "all accounts cooling" | Everything is rate-limited; it recovers automatically (cooldowns) |
 | `doctor` shows keyring failure | Restart `aiswap serve` in your own user session (Credential Manager is per-user) |
 | `aiswap` not found after setup | Reopen the terminal, or ensure `%USERPROFILE%\.local\bin` is on PATH |
@@ -189,11 +208,13 @@ aiswap serve       # تشغيل الخدمة على http://127.0.0.1:8787
 ```
 
 - **الحسابات:** `aiswap accounts add` — المفاتيح تُحفظ في Windows Credential Manager فقط.
-- **قوائم التبديل:** `aiswap pools set glm-5.3 --order acc1,acc2` — عند حد أي حد استخدام
-  ينتقل النظام تلقائياً للحساب التالي ويُعلمك بالتغيير.
+- **التوجيه التلقائي:** الأداة تطلب اسم النموذج فقط، والبوابة تجرّب كل حساب يدعمه — وعند بلوغ
+  أي حساب حدّ الاستخدام ينتقل النظام تلقائياً للحساب التالي ويُعلمك بالتغيير.
+  لتثبيت ترتيب محدد لنموذج واحد (اختياري): `aiswap pools set glm-5.3 --order acc1,acc2`.
 - **الأدوات:** وجّه أي أداة (opencode، Claude Code، إضافات VS Code) إلى
   `http://127.0.0.1:8787/v1` مع رمز الوصول — `aiswap clients` يطبع الإعدادات جاهزة.
-- **الاستخدام والتكلفة:** لوحة التحكم أو `aiswap usage show` — بالرموز والدولار مع تنبيهات
-  الحدود الشهرية.
+- **الاستخدام والتكلفة:** لوحة التحكم أو `aiswap usage show` — تُسجَّل الرموز وعدد التبديلات.
+  تقدير التكلفة بالدولار غير متاح بعد (أسعار النماذج لم تُحمَّل)، لذلك لا تعمل حدود الإنفاق
+  اليومية والشهرية حتى الآن؛ أما حدّ الطلبات في الدقيقة فيعمل.
 - **الخصوصية:** كل شيء محلي على جهازك؛ لا تُرسل بيانات لأي جهة خارج نداءات مزوّدي الخدمة أنفسهم.
 - **مشاكل؟** `aiswap doctor` يفحص قاعدة البيانات ومخزن المفاتيح والحسابات والفهرس.

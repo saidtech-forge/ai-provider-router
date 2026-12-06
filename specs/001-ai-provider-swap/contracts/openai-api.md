@@ -12,7 +12,7 @@ Response (stream): SSE `text/event-stream` of OpenAI chunks; final chunk carries
 
 Errors before any byte: OpenAI error envelope with correct HTTP status:
 - 401 `invalid_api_key` shape for missing/wrong proxy token
-- 404 `model_not_found` when no pool/healthy accounts: message lists pool and hint
+- 404 `model_not_found` when no enabled account lists the model, or when every account tried answered "model not found"
 - 429 with `Retry-After` when every account in the pool is cooling/exhausted (max retry hint across chain)
 - 502 `aiswap_chain_exhausted` when accounts were tried and failed: message lists `failover_chain` with per-account reasons (AC-6)
 - 400 for unparseable requests
@@ -23,7 +23,7 @@ Legacy completions: supported for non-streaming only in MVP; streaming returns 4
 
 ## GET /v1/models
 
-Aggregated model list across pools + catalog: `{"object":"list","data":[{"id": "<group or model id>", "object":"model", …}]}`. On id collision, the pool (group) entry wins; provider-specific entries suffixed `provider/model-id` (adversarial F6).
+Every model a caller can request, one entry per plain model id (pinned pool names plus every catalogued model): `{"object":"list","has_more":false,"data":[{"id":"<model id>","object":"model","type":"model","owned_by":"aiswap","display_name":"…"}]}`. The same endpoint serves OpenAI and Anthropic list clients, and every listed id is routable.
 
 ## Failover semantics (protocol-independent)
 

@@ -6,9 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
 
-from aiswap.models import CatalogEntry
 from aiswap.proxy.context import guard, runner_for
 from aiswap.proxy.openai_routes import preflight
 from aiswap.proxy.translate import anthropic_request_to_payload
@@ -32,22 +30,3 @@ async def messages(request: Request) -> Any:
             runner.stream(payload), media_type="text/event-stream", headers={"cache-control": "no-cache"}
         )
     return await runner.non_stream(payload)
-
-
-@router.get("/models")
-async def models(request: Request) -> dict[str, Any]:
-    _runner, _errors, state = runner_for(request, "anthropic")
-    async with state.session_factory() as session:
-        catalog = (
-            await session.execute(select(CatalogEntry).where(CatalogEntry.status != "retired"))
-        ).scalars().all()
-    return {
-        "data": [
-            {
-                "type": "model",
-                "id": f"{entry.provider}/{entry.model_id}",
-                "display_name": entry.display_name or entry.model_id,
-            }
-            for entry in catalog
-        ]
-    }

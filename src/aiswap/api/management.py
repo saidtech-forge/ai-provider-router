@@ -7,14 +7,14 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from sqlalchemy import func, select
 
 from aiswap import catalog, secrets
 from aiswap import cooldown as cooldown_mod
 from aiswap import router as pool_router
 from aiswap.audit import audit
-from aiswap.config import Settings, set_setting
+from aiswap.config import DEFAULTS, Settings, set_setting
 from aiswap.models import (
     Account,
     AccountQuota,
@@ -37,16 +37,10 @@ def _state(request: Request) -> Any:
 
 
 def _account_view(account: Account, remaining: int = 0) -> dict[str, Any]:
-    from urllib.parse import urlparse  # noqa: PLC0415
-
-    display = account.provider
-    if account.provider == "openai" and account.base_url_override:
-        host = urlparse(account.base_url_override).hostname or ""
-        display = host.removeprefix("api.").removeprefix("www.") or account.provider
     return {
         "id": account.id,
         "provider": account.provider,
-        "display_provider": display,
+        "display_provider": catalog.catalog_key(account),
         "label": account.label,
         "kind": account.kind,
         "state": account.state,
@@ -102,35 +96,25 @@ async def doctor(request: Request) -> dict[str, Any]:
             checks.append({"name": "keyring", "ok": False, "detail": str(exc)})
         accounts = (await session.execute(select(Account))).scalars().all()
         for account in accounts:
-            if account.base_url_override:
-                from json import loads  # noqa: PLC0415
-
-                key_ref = loads(account.secret_refs).get("api_key")
-                key = secrets.get_secret(key_ref) if key_ref else None
-                try:
-                    async with __import__("httpx").AsyncClient(timeout=8) as client:
-                        response = await client.get(
-                            f"{account.base_url_override.rstrip('/')}/models",
-                            headers={"Authorization": f"Bearer {key}"} if key else {},
-                        )
-                    ok = response.status_code < 500
-                    checks.append(
-                        {"name": f"account:{account.label}", "ok": ok, "detail": f"HTTP {response.status_code}"}
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    checks.append({"name": f"account:{account.label}", "ok": False, "detail": str(exc)})
-            else:
-                checks.append(
-                    {"name": f"account:{account.label}", "ok": True, "detail": "provider-native check pending"}
-                )
-        sync = (
-            await session.execute(select(CatalogSync).order_by(CatalogSync.id.desc()).limit(1))
-        ).scalars().first()
+            try:
+                ok, detail = await _provider_check(account)
+            except Exception as exc:  # noqa: BLE001
+                ok, detail = False, str(exc)
+            checks.append(
+                {"name": f"account:{account.label}", "ok": ok or detail == PENDING_CHECK, "detail": detail}
+            )
+        syncs = (await session.execute(select(CatalogSync).order_by(CatalogSync.id.desc()).limit(200))).scalars().all()
+        latest_by_key: dict[str, CatalogSync] = {}
+        for sync in syncs:
+            latest_by_key.setdefault(sync.provider, sync)
+        refreshed = sum(1 for sync in latest_by_key.values() if sync.result == "ok")
         checks.append(
             {
                 "name": "catalog",
-                "ok": sync is not None and sync.result == "ok",
-                "detail": sync.detail if sync else "never refreshed",
+                "ok": bool(latest_by_key) and refreshed == len(latest_by_key),
+                "detail": f"{refreshed}/{len(latest_by_key)} accounts refreshed"
+                if latest_by_key
+                else "never refreshed",
             }
         )
     checks.append({"name": "oauth_subscriptions", "ok": True, "detail": OAUTH_SPIKE_STATUS})
@@ -282,50 +266,23 @@ async def delete_account(request: Request, account_id: int, confirm: bool = Fals
     return {"deleted": account_id}
 
 
-PROVIDER_NATIVE_MODELS: dict[str, dict[str, Any]] = {
-    # provider → {"url": ..., "headers": fn(key) -> dict}
-    "anthropic": {
-        "url": "https://api.anthropic.com/v1/models",
-        "headers": lambda key: {"x-api-key": key, "anthropic-version": "2023-06-01"},
-    },
-    "openai": {
-        "url": "https://api.openai.com/v1/models",
-        "headers": lambda key: {"Authorization": f"Bearer {key}"},
-    },
-    "gemini": {
-        "url": "https://generativelanguage.googleapis.com/v1beta/models",
-        "headers": lambda key: {"x-goog-api-key": key},
-    },
-}
+PENDING_CHECK = "provider-native check pending for this provider"
 
 
 async def _provider_check(account: Account) -> tuple[bool, str]:
-    """Cheap reachability check for accounts without a base_url override."""
-    from json import loads  # noqa: PLC0415
-
+    """Reachability check for any account; 401/403 means the credential was rejected."""
     import httpx  # noqa: PLC0415
 
-    key_ref = loads(account.secret_refs).get("api_key")
-    key = secrets.get_secret(key_ref) if key_ref else None
-    if not key:
+    target = catalog.listing_target(account)
+    if target is None:
+        return False, PENDING_CHECK
+    url, headers = target
+    if not headers:
         return False, "no credential stored"
-    native = PROVIDER_NATIVE_MODELS.get(account.provider)
-    if native is not None:
-        async with httpx.AsyncClient(timeout=15) as client:
-            response = await client.get(native["url"], headers=native["headers"](key))
-        ok = response.status_code < 500 and response.status_code != 401 and response.status_code != 403
-        return ok, f"HTTP {response.status_code}"
-    from aiswap.discovery import KNOWN_BASE_URLS  # noqa: PLC0415
-
-    base = KNOWN_BASE_URLS.get(account.provider)
-    if base:
-        async with httpx.AsyncClient(timeout=15) as client:
-            response = await client.get(
-                f"{base.rstrip('/')}/models", headers={"Authorization": f"Bearer {key}"}
-            )
-        ok = response.status_code < 500 and response.status_code != 401 and response.status_code != 403
-        return ok, f"HTTP {response.status_code}"
-    return False, "provider-native check pending for this provider"
+    async with httpx.AsyncClient(timeout=15) as client:
+        response = await client.get(url, headers=headers)
+    rejected = response.status_code in {401, 403}
+    return response.status_code < 500 and not rejected, f"HTTP {response.status_code}"
 
 
 @router.post("/accounts/{account_id}/verify", response_model=None)
@@ -333,40 +290,18 @@ async def verify_account(request: Request, account_id: int) -> dict[str, Any] | 
     state = _state(request)
     async with state.session_factory() as session:
         account = await session.get(Account, account_id)
-        if account is None:
-            return JSONResponse({"detail": "not found"}, status_code=404)
-    from json import loads  # noqa: PLC0415
-
-    key_ref = loads(account.secret_refs).get("api_key")
-    key = secrets.get_secret(key_ref) if key_ref else None
-    if account.base_url_override and key:
-        import httpx  # noqa: PLC0415
-
-        try:
-            async with httpx.AsyncClient(timeout=10) as client:
-                response = await client.get(
-                    f"{account.base_url_override.rstrip('/')}/models",
-                    headers={"Authorization": f"Bearer {key}"},
-                )
-            ok = response.status_code < 500
-            detail = f"HTTP {response.status_code}"
-        except Exception as exc:  # noqa: BLE001
-            ok, detail = False, str(exc)
-    else:
-        try:
-            ok, detail = await _provider_check(account)
-        except Exception as exc:  # noqa: BLE001
-            ok, detail = False, str(exc)
-        if not ok and detail == "provider-native check pending for this provider":
-            async with state.session_factory() as session:
-                row = await session.get(Account, account_id)
-                if row is not None and row.state == "unverified":
-                    pass  # keep unverified — pending is not a failure
-            return {"ok": False, "detail": detail}
+    if account is None:
+        return JSONResponse({"detail": "not found"}, status_code=404)
+    try:
+        ok, detail = await _provider_check(account)
+    except Exception as exc:  # noqa: BLE001
+        ok, detail = False, str(exc)
+    if not ok and detail == PENDING_CHECK:
+        return {"ok": False, "detail": detail}
     async with state.session_factory() as session:
-        account = await session.get(Account, account_id)
-        if account is not None:
-            account.state = "active" if ok else "unhealthy"
+        row = await session.get(Account, account_id)
+        if row is not None:
+            row.state = "active" if ok else "unhealthy"
             await session.commit()
     return {"ok": ok, "detail": detail}
 
@@ -383,6 +318,9 @@ async def list_pools(request: Request) -> list[dict[str, Any]]:
             await session.execute(select(PoolEntry).order_by(PoolEntry.group_name, PoolEntry.position))
         ).scalars().all()
         accounts = {a.id: a for a in (await session.execute(select(Account))).scalars().all()}
+        models = (
+            await session.execute(select(CatalogEntry).where(CatalogEntry.status != "retired"))
+        ).scalars().all()
         groups: dict[str, dict[str, Any]] = {}
         for entry in entries:
             account = accounts.get(entry.account_id)
@@ -394,18 +332,25 @@ async def list_pools(request: Request) -> list[dict[str, Any]]:
                     "preferred": entry.preferred,
                     "label": account.label if account else "?",
                     "provider": account.provider if account else "?",
+                    "display_provider": catalog.catalog_key(account) if account else "?",
                     "state": account.state if account else "?",
                 }
             )
-        result = list(groups.values())
-        for group in result:
-            if group["entries"]:
-                provider = group["entries"][0]["provider"]
-                ids = await catalog.known_model_ids(session, provider)
-                group["suggestions"] = [
-                    {"provider": provider, "model_id": model_id}
-                    for model_id in sorted(ids)[:20]
-                ]
+    providers_by_model: dict[str, set[str]] = {}
+    for model in models:
+        providers_by_model.setdefault(model.model_id, set()).add(model.provider)
+    result: list[dict[str, Any]] = []
+    for group in groups.values():
+        keys = {entry["display_provider"] for entry in group["entries"]}
+        suggestions: list[dict[str, Any]] = sorted(
+            (
+                {"model_id": model_id, "providers": sorted(providers)}
+                for model_id, providers in providers_by_model.items()
+                if model_id not in groups and providers & keys
+            ),
+            key=lambda suggestion: str(suggestion["model_id"]),
+        )
+        result.append({**group, "suggestions": suggestions[:50]})
     return result
 
 
@@ -415,6 +360,17 @@ async def set_pool(request: Request, group: str, body: PoolSet) -> dict[str, Any
 
     from sqlalchemy.exc import IntegrityError
 
+    try:
+        rows = [
+            (
+                int(item.get("position", index + 1)),
+                int(item["account_id"]),
+                bool(item.get("preferred", int(item.get("position", index + 1)) == 1)),
+            )
+            for index, item in enumerate(body.entries)
+        ]
+    except (KeyError, TypeError, ValueError):
+        return JSONResponse({"detail": "entries need an integer account_id"}, status_code=422)
     state = _state(request)
     last_error: Exception | None = None
     for attempt in range(6):
@@ -425,22 +381,68 @@ async def set_pool(request: Request, group: str, body: PoolSet) -> dict[str, Any
                 ).scalars().all()
                 for entry in old:
                     await session.delete(entry)
-                for item in body.entries:
+                for position, account_id, preferred in rows:
                     session.add(
                         PoolEntry(
-                            group_name=group,
-                            position=int(item.get("position", 1)),
-                            account_id=int(item["account_id"]),
-                            preferred=bool(item.get("preferred", int(item.get("position", 1)) == 1)),
+                            group_name=group, position=position, account_id=account_id, preferred=preferred
                         )
                     )
+                await catalog.mark_mapped(session)
                 await audit(session, "dashboard", "pools.set", f"pool:{group}", json.dumps(body.entries))
                 await session.commit()
-            return {"group": group, "entries": len(body.entries)}
+            return {"group": group, "entries": len(rows)}
         except IntegrityError as exc:
             last_error = exc
             await _asyncio.sleep(0.05 * (attempt + 1))
     return JSONResponse({"detail": f"pool write conflict: {last_error}"}, status_code=409)
+
+
+class PoolFromModelIn(BaseModel):
+    model_id: str
+
+
+@router.post("/pools/from-model", status_code=201, response_model=None)
+async def pool_from_model(request: Request, body: PoolFromModelIn) -> dict[str, Any] | JSONResponse:
+    """Map a catalog model: one pool named after it, holding every account that lists it."""
+    state = _state(request)
+    async with state.session_factory() as session:
+        listed_by = set(
+            (
+                await session.execute(
+                    select(CatalogEntry.provider).where(
+                        CatalogEntry.model_id == body.model_id, CatalogEntry.status != "retired"
+                    )
+                )
+            ).scalars().all()
+        )
+        if not listed_by:
+            return JSONResponse({"detail": f"'{body.model_id}' is not in the catalog"}, status_code=404)
+        exists = (
+            await session.execute(select(PoolEntry).where(PoolEntry.group_name == body.model_id))
+        ).scalars().first()
+        if exists is not None:
+            return JSONResponse({"detail": f"pool '{body.model_id}' already exists"}, status_code=409)
+        accounts = (
+            await session.execute(
+                select(Account).where(Account.state.not_in(list(pool_router.SKIP_STATES)))
+            )
+        ).scalars().all()
+        eligible = [account for account in accounts if catalog.catalog_key(account) in listed_by]
+        if not eligible:
+            return JSONResponse({"detail": f"no enabled account lists '{body.model_id}'"}, status_code=409)
+        for position, account in enumerate(eligible, start=1):
+            session.add(
+                PoolEntry(
+                    group_name=body.model_id,
+                    position=position,
+                    account_id=account.id,
+                    preferred=position == 1,
+                )
+            )
+        await catalog.mark_mapped(session)
+        await audit(session, "dashboard", "pools.from_model", f"pool:{body.model_id}", body.model_id)
+        await session.commit()
+    return {"group": body.model_id, "entries": len(eligible)}
 
 
 @router.delete("/pools/{group}", response_model=None)
@@ -457,12 +459,15 @@ async def delete_pool(request: Request, group: str) -> dict[str, Any] | JSONResp
     return {"deleted": group}
 
 
-@router.post("/pools/{group}/test")
-async def test_pool(request: Request, group: str) -> dict[str, Any]:
+@router.post("/pools/{group}/test", response_model=None)
+async def test_pool(request: Request, group: str) -> dict[str, Any] | JSONResponse:
     state = _state(request)
     results = []
     async with state.session_factory() as session:
-        entries = await pool_router.resolve_pool(session, group)
+        try:
+            entries = await pool_router.resolve_pool(session, group)
+        except pool_router.NoPoolError:
+            return JSONResponse({"detail": f"no enabled account lists '{group}'"}, status_code=404)
         for entry in entries:
             account = await session.get(Account, entry.account_id)
             if account is None:
@@ -478,10 +483,34 @@ async def test_pool(request: Request, group: str) -> dict[str, Any]:
     return {"results": results}
 
 
+CAP_KINDS = ("rpm", "daily_usd", "monthly_usd")
+
+
 class CapIn(BaseModel):
     kind: str
     limit_value: int
     on_breach: str = "demote"
+
+    @field_validator("kind")
+    @classmethod
+    def _known_kind(cls, value: str) -> str:
+        if value not in CAP_KINDS:
+            raise ValueError(f"kind must be one of: {', '.join(CAP_KINDS)}")
+        return value
+
+    @field_validator("on_breach")
+    @classmethod
+    def _known_breach(cls, value: str) -> str:
+        if value not in {"demote", "disable"}:
+            raise ValueError("on_breach must be demote or disable")
+        return value
+
+    @field_validator("limit_value")
+    @classmethod
+    def _positive(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("limit_value must be at least 1")
+        return value
 
 
 @router.get("/caps")
@@ -611,28 +640,55 @@ async def notifications_read(request: Request, body: ReadIn) -> dict[str, Any] |
     return {"read": len(body.ids)}
 
 
+def _settings_view(settings: Settings) -> dict[str, Any]:
+    return {
+        "port": settings.port,
+        "locale": settings.locale,
+        "retention_days": settings.retention_days,
+        "chain_depth": settings.chain_depth,
+        "timeouts": {
+            "connect_s": settings.timeout_connect_s,
+            "first_byte_s": settings.timeout_first_byte_s,
+            "idle_s": settings.timeout_idle_s,
+        },
+        "cooldown_default_s": settings.cooldown_default_s,
+        "refresh_schedule_hours": settings.refresh_schedule_hours,
+    }
+
+
 @router.get("/settings")
 async def get_settings(request: Request) -> dict[str, Any]:
-    state = _state(request)
-    return state.settings.__dict__ | {"proxy_token_hash": "***"}
+    return _settings_view(_state(request).settings)
 
 
 class SettingsIn(BaseModel):
     model_config = {"extra": "allow"}
 
 
-@router.patch("/settings")
-async def patch_settings(request: Request, body: SettingsIn) -> dict[str, Any]:
+@router.patch("/settings", response_model=None)
+async def patch_settings(request: Request, body: SettingsIn) -> dict[str, Any] | JSONResponse:
     state = _state(request)
+    payload = body.model_dump(exclude_unset=True)
+    timeouts = payload.pop("timeouts", None) or {}
+    values = {
+        **payload,
+        "timeout_connect_s": timeouts.get("connect_s"),
+        "timeout_first_byte_s": timeouts.get("first_byte_s"),
+        "timeout_idle_s": timeouts.get("idle_s"),
+    }
     async with state.session_factory() as session:
-        for key, value in body.model_dump().items():
-            if key == "proxy_token_hash":
+        for key, value in values.items():
+            if value is None or key == "proxy_token_hash":
                 continue
-            await set_setting(session, key, value)
+            if key not in DEFAULTS:
+                return JSONResponse({"detail": f"unknown setting: {key}"}, status_code=422)
+            try:
+                await set_setting(session, key, value)
+            except (TypeError, ValueError):
+                return JSONResponse({"detail": f"invalid value for {key}"}, status_code=422)
         await session.commit()
-    async with state.session_factory() as session:
         state.settings = await Settings.load(session)
-    return {"ok": True, "settings": state.settings.__dict__ | {"proxy_token_hash": "***"}}
+    return _settings_view(state.settings)
 
 
 @router.post("/catalog/refresh")

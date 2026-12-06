@@ -81,6 +81,14 @@ export function Pools() {
     },
   })
 
+  const mapModel = useMutation({
+    mutationFn: (modelId: string) => api.poolFromModel(modelId),
+    onSuccess: (_result, modelId) => {
+      invalidate()
+      setSelected(modelId)
+    },
+  })
+
   if (poolsQ.isLoading) return <Loading />
   if (poolsQ.isError) return <ErrorBox message={String(poolsQ.error)} onRetry={() => poolsQ.refetch()} />
 
@@ -88,24 +96,12 @@ export function Pools() {
     pools.flatMap((p) => p.entries.map((e) => [e.account_id, e.label] as const)),
   )
 
-  const addSuggestion = (provider: string, model_id: string) => {
-    if (!active) return
-    setEntries((es) => [
-      ...es,
-      {
-        account_id: `suggested:${provider}:${model_id}`,
-        position: es.length + 1,
-        preferred: false,
-        label: `${provider}:${model_id}`,
-        provider,
-        state: 'unsupported',
-      },
-    ])
-  }
-
   return (
     <div>
       <PageHeader title={t('pools.title')} subtitle={t('pools.subtitle')} />
+      <p data-testid="pools-auto-note" className="mb-4 text-[12px] text-muted">
+        {t('pools.auto_note')}
+      </p>
       {pools.length === 0 ? (
         <Card>
           <p className="text-muted">{t('pools.no_pools')}</p>
@@ -168,7 +164,7 @@ export function Pools() {
                               {e.preferred ? '★' : '☆'}
                             </button>
                             <span className="text-fg">{e.label}</span>
-                            <span className="text-dim">{e.provider}</span>
+                            <span className="text-dim">{e.display_provider || e.provider}</span>
                             <StateBadge state={e.state} />
                           </span>
                           <span className="flex items-center gap-1">
@@ -264,23 +260,29 @@ export function Pools() {
                     <ul className="space-y-2">
                       {active.suggestions.map((s) => (
                         <li
-                          key={`${s.provider}:${s.model_id}`}
+                          key={s.model_id}
                           className="flex items-center justify-between border border-edge bg-panel2 px-3 py-2"
                         >
                           <span className="text-muted">
-                            <span className="text-fg">{s.provider}</span> · {s.model_id}
+                            <span className="text-fg">{s.model_id}</span> · {s.providers.join(', ')}
                           </span>
                           <button
                             type="button"
                             className={btn}
                             data-testid={`add-suggestion-${s.model_id}`}
-                            onClick={() => addSuggestion(s.provider, s.model_id)}
+                            disabled={mapModel.isPending}
+                            onClick={() => mapModel.mutate(s.model_id)}
                           >
                             + {t('pools.suggested_add')}
                           </button>
                         </li>
                       ))}
                     </ul>
+                  )}
+                  {mapModel.isError && (
+                    <p role="alert" className="mt-2 text-red">
+                      {t('common.action_failed')}: {String(mapModel.error)}
+                    </p>
                   )}
                 </Card>
               </>

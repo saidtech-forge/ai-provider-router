@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { Layout, useDocumentDirection } from './components/Layout'
 import { Accounts } from './pages/Accounts'
+import { Catalog } from './pages/Catalog'
 import { Notifications } from './pages/Notifications'
 import { Pools } from './pages/Pools'
 import { Settings } from './pages/Settings'
@@ -13,6 +14,8 @@ function ActivePage() {
   switch (page) {
     case 'accounts':
       return <Accounts />
+    case 'catalog':
+      return <Catalog />
     case 'pools':
       return <Pools />
     case 'usage':

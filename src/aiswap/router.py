@@ -9,8 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aiswap import cooldown as cooldown_mod
 from aiswap import ledger
+from aiswap.catalog import catalog_key
 from aiswap.config import Settings
-from aiswap.models import Account, AccountQuota, Cooldown, PoolEntry
+from aiswap.models import Account, AccountQuota, CatalogEntry, Cooldown, PoolEntry
 from aiswap.notifier import cap_notification, swap_notification
 
 ELIGIBLE_STATES = {"active", "unverified", "unhealthy", "cooling"}
@@ -20,7 +21,7 @@ SKIP_STATES = {"disabled", "quota_exhausted", "token_expired", "unsupported"}
 class NoPoolError(Exception):
     def __init__(self, model: str) -> None:
         self.model = model
-        super().__init__(f"no pool configured for model: {model}")
+        super().__init__(f"no enabled account lists model: {model}")
 
 
 class ChainExhaustedError(Exception):
@@ -42,16 +43,49 @@ async def expire_cooldowns(session: AsyncSession, now_mono: float | None = None)
 
 
 async def resolve_pool(session: AsyncSession, model: str) -> list[PoolEntry]:
-    entries = (
+    """The owner's pinned pool for this model if one exists, else every account that can serve it."""
+    pinned = (
         await session.execute(
-            select(PoolEntry)
-            .where(PoolEntry.group_name == model)
-            .order_by(PoolEntry.position)
+            select(PoolEntry).where(PoolEntry.group_name == model).order_by(PoolEntry.position)
         )
     ).scalars().all()
-    if not entries:
+    if pinned:
+        return list(pinned)
+    automatic = await auto_pool(session, model)
+    if not automatic:
         raise NoPoolError(model)
-    return list(entries)
+    return automatic
+
+
+async def auto_pool(session: AsyncSession, model: str) -> list[PoolEntry]:
+    """Accounts whose catalogue lists the model, in account order.
+
+    An account with no catalogue rows (its provider offers no model listing, or it has not
+    been refreshed yet) cannot be ruled out, so it stays eligible: a wrong guess costs one
+    failed attempt and the chain moves on.
+    """
+    accounts = (
+        await session.execute(
+            select(Account).where(Account.state.not_in(list(SKIP_STATES))).order_by(Account.id)
+        )
+    ).scalars().all()
+    rows = (
+        await session.execute(select(CatalogEntry.provider, CatalogEntry.model_id, CatalogEntry.status))
+    ).all()
+    listed: dict[str, set[str]] = {}
+    for provider, model_id, status in rows:
+        models = listed.setdefault(provider, set())
+        if status != "retired":
+            models.add(model_id)
+    eligible: list[Account] = []
+    for account in accounts:
+        catalogue = listed.get(catalog_key(account))
+        if catalogue is None or model in catalogue:
+            eligible.append(account)
+    return [
+        PoolEntry(group_name=model, position=index, account_id=account.id, preferred=index == 1)
+        for index, account in enumerate(eligible, start=1)
+    ]
 
 
 async def cool_account(
@@ -149,6 +183,10 @@ async def record_failure(
     settings: Settings,
     reason: str,
 ) -> int:
+    """Cool the account for account-level failures. Request-specific errors (unknown model,
+    bad request) say nothing about the account, so it stays available for other requests."""
+    if reason.startswith("error:"):
+        return 0
     return await cool_account(
         session, account, provider, headers, settings.cooldown_default_s, reason
     )

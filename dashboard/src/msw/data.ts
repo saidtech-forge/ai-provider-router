@@ -37,7 +37,7 @@ export const accounts: Account[] = [
     state: 'active',
     disabled_reason: null,
     tos_ack: false,
-    quotas: [{ kind: 'cost', limit_value: 5_000_000, on_breach: 'demote' }],
+    quotas: [{ kind: 'monthly_usd', limit_value: 5_000_000, on_breach: 'demote' }],
   },
   {
     id: 'acct-02',
@@ -47,7 +47,7 @@ export const accounts: Account[] = [
     state: 'cooling',
     disabled_reason: null,
     tos_ack: false,
-    quotas: [{ kind: 'requests', limit_value: 500, on_breach: 'disable' }],
+    quotas: [{ kind: 'rpm', limit_value: 500, on_breach: 'disable' }],
   },
   {
     id: 'acct-03',
@@ -57,7 +57,7 @@ export const accounts: Account[] = [
     state: 'disabled',
     disabled_reason: 'manually disabled pending key rotation',
     tos_ack: false,
-    quotas: [],
+    quotas: [{ kind: 'requests' as Account['quotas'][number]['kind'], limit_value: 100, on_breach: 'disable' }],
   },
 ]
 
@@ -84,7 +84,7 @@ export const pools: Pool[] = [
         state: 'disabled',
       },
     ],
-    suggestions: [{ provider: 'anthropic', model_id: 'claude-sonnet-4-6' }],
+    suggestions: [{ model_id: 'claude-sonnet-4-6', providers: ['anthropic'] }],
   },
   {
     group_name: 'claude-pool',
@@ -98,7 +98,7 @@ export const pools: Pool[] = [
         state: 'cooling',
       },
     ],
-    suggestions: [{ provider: 'openai', model_id: 'gpt-5.2-mini' }],
+    suggestions: [{ model_id: 'gpt-5.2-mini', providers: ['openai'] }],
   },
 ]
 
@@ -238,20 +238,26 @@ export const settings: Settings = {
   timeouts: { connect_s: 10, first_byte_s: 60, idle_s: 60 },
 }
 
+const listed = (provider: string, model_id: string): CatalogModel => ({
+  provider,
+  model_id,
+  display_name: model_id,
+  status: 'new',
+  price_in_micros: 0,
+  price_out_micros: 0,
+})
+
 export const catalog: CatalogModel[] = [
-  {
-    provider: 'google',
-    model_id: 'gemini-3-flash',
-    display_name: 'Gemini 3 Flash',
-    status: 'new',
-    price_in_micros: 150,
-    price_out_micros: 600,
-  },
+  listed('google', 'gemini-3-flash'),
+  listed('anthropic', 'claude-sonnet-4-6'),
+  listed('openai', 'gpt-5.2-mini'),
+  listed('zai', 'glm-5.3'),
+  listed('zai-coding-plan', 'glm-5.3'),
 ]
 
 export const caps: Record<string, { kind: string; limit_value: number; on_breach: string }> = {
-  'acct-01': { kind: 'cost', limit_value: 5_000_000, on_breach: 'demote' },
-  'acct-02': { kind: 'requests', limit_value: 500, on_breach: 'disable' },
+  'acct-01': { kind: 'monthly_usd', limit_value: 5_000_000, on_breach: 'demote' },
+  'acct-02': { kind: 'rpm', limit_value: 500, on_breach: 'disable' },
 }
 
 export const clients = {

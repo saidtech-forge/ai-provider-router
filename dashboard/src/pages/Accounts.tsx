@@ -14,7 +14,7 @@ import {
   StateBadge,
 } from '../components/ui'
 import { useT } from '../i18n'
-import type { Account, AccountKind } from '../types'
+import type { Account, AccountKind, Quota } from '../types'
 
 function AddAccountDialog({ onClose }: { onClose: () => void }) {
   const t = useT()
@@ -156,16 +156,31 @@ function AddAccountDialog({ onClose }: { onClose: () => void }) {
   )
 }
 
+const CAP_KINDS: readonly string[] = ['rpm', 'daily_usd', 'monthly_usd']
+const isKnownKind = (kind: string): kind is Quota['kind'] => CAP_KINDS.includes(kind)
+const isUsd = (kind: Quota['kind']): boolean => kind === 'daily_usd' || kind === 'monthly_usd'
+const formatLimit = (kind: Quota['kind'], value: number): string =>
+  isUsd(kind) ? `$${value / 1_000_000}` : String(value)
+const limitToInput = (kind: Quota['kind'], value: number): string =>
+  String(isUsd(kind) ? value / 1_000_000 : value)
+const inputToLimit = (kind: Quota['kind'], raw: string): number =>
+  Math.round(isUsd(kind) ? Number(raw) * 1_000_000 : Number(raw))
+
 function CapsDialog({ account, onClose }: { account: Account; onClose: () => void }) {
   const t = useT()
   const qc = useQueryClient()
-  const existing = account.quotas[0]
-  const [kind, setKind] = useState<'requests' | 'tokens' | 'cost'>(existing?.kind ?? 'requests')
-  const [limit, setLimit] = useState(String(existing?.limit_value ?? 1000))
-  const [breach, setBreach] = useState<'demote' | 'disable'>(existing?.on_breach ?? 'demote')
+  const [kind, setKind] = useState<Quota['kind']>(
+    account.quotas.map((q) => q.kind as string).find(isKnownKind) ?? 'rpm',
+  )
+  const existing = account.quotas.find((q) => q.kind === kind)
+  const [limitDraft, setLimitDraft] = useState<string | null>(null)
+  const [breachDraft, setBreachDraft] = useState<Quota['on_breach'] | null>(null)
+  const limit = limitDraft ?? (existing ? limitToInput(kind, existing.limit_value) : '')
+  const breach = breachDraft ?? existing?.on_breach ?? 'demote'
 
   const put = useMutation({
-    mutationFn: () => api.putCap(account.id, { kind, limit_value: Number(limit), on_breach: breach }),
+    mutationFn: () =>
+      api.putCap(account.id, { kind, limit_value: inputToLimit(kind, limit), on_breach: breach }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['accounts'] })
       onClose()
@@ -177,27 +192,52 @@ function CapsDialog({ account, onClose }: { account: Account; onClose: () => voi
       <form onSubmit={(e) => { e.preventDefault(); put.mutate() }} className="space-y-3">
         <div>
           <label className={labelCls} htmlFor="cap-kind">{t('accounts.caps_kind')}</label>
-          <select id="cap-kind" className={inputCls} value={kind} onChange={(e) => setKind(e.target.value as 'requests' | 'tokens' | 'cost')}>
-            <option value="requests">{t('cap.requests')}</option>
-            <option value="tokens">{t('cap.tokens')}</option>
-            <option value="cost">{t('cap.cost')}</option>
+          <select
+            id="cap-kind"
+            data-testid="cap-kind"
+            className={inputCls}
+            value={kind}
+            onChange={(e) => {
+              setKind(e.target.value as Quota['kind'])
+              setLimitDraft(null)
+              setBreachDraft(null)
+            }}
+          >
+            <option value="rpm">{t('cap.rpm')}</option>
+            <option value="daily_usd">{t('cap.daily_usd')}</option>
+            <option value="monthly_usd">{t('cap.monthly_usd')}</option>
           </select>
         </div>
         <div>
-          <label className={labelCls} htmlFor="cap-limit">{t('accounts.caps_limit')}</label>
-          <input id="cap-limit" type="number" min={1} className={inputCls} value={limit} onChange={(e) => setLimit(e.target.value)} required />
+          <label className={labelCls} htmlFor="cap-limit">
+            {t('accounts.caps_limit')}
+            {isUsd(kind) ? ' ($)' : ''}
+          </label>
+          <input
+            id="cap-limit"
+            type="number"
+            min={isUsd(kind) ? 0.01 : 1}
+            step={isUsd(kind) ? 0.01 : 1}
+            className={inputCls}
+            value={limit}
+            onChange={(e) => setLimitDraft(e.target.value)}
+            required
+          />
         </div>
         <div>
           <label className={labelCls} htmlFor="cap-breach">{t('accounts.caps_breach')}</label>
-          <select id="cap-breach" className={inputCls} value={breach} onChange={(e) => setBreach(e.target.value as 'demote' | 'disable')}>
+          <select id="cap-breach" className={inputCls} value={breach} onChange={(e) => setBreachDraft(e.target.value as Quota['on_breach'])}>
             <option value="demote">{t('breach.demote')}</option>
             <option value="disable">{t('breach.disable')}</option>
           </select>
         </div>
         <div className="flex justify-end gap-2 pt-2">
           <button type="button" className={btn} onClick={onClose}>{t('common.cancel')}</button>
-          <button type="submit" className={btn} disabled={put.isPending}>{t('common.save')}</button>
+          <button type="submit" className={btn} disabled={put.isPending || !(Number(limit) > 0)}>{t('common.save')}</button>
         </div>
+        {put.isError && (
+          <p role="alert" className="text-red">{t('common.action_failed')}: {String(put.error)}</p>
+        )}
       </form>
     </Dialog>
   )
@@ -333,7 +373,13 @@ export function Accounts() {
                 <td className="py-2 pe-3 text-muted">
                   {a.quotas.length === 0
                     ? t('accounts.quota_none')
-                    : a.quotas.map((q) => `${t(`cap.${q.kind}`)} ≤ ${q.limit_value} (${t(`breach.${q.on_breach}`)})`).join(', ')}
+                    : a.quotas
+                        .map((q) =>
+                          isKnownKind(q.kind)
+                            ? `${t(`cap.${q.kind}`)} ≤ ${formatLimit(q.kind, q.limit_value)} (${t(`breach.${q.on_breach}`)})`
+                            : `${String(q.kind)} ≤ ${q.limit_value} (${t('accounts.cap_unenforced')})`,
+                        )
+                        .join(', ')}
                 </td>
                 <td className="py-2 pe-3">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -354,7 +400,7 @@ export function Accounts() {
                     >
                       {a.state === 'disabled' ? t('accounts.enable') : t('accounts.disable')}
                     </button>
-                    <button type="button" className={btn} onClick={() => setCapsFor(a)}>
+                    <button type="button" className={btn} data-testid={`caps-${a.id}`} onClick={() => setCapsFor(a)}>
                       {t('accounts.caps')}
                     </button>
                     <button type="button" className={btnDanger} onClick={() => setDeleting(a)}>

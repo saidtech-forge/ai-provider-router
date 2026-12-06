@@ -335,6 +335,8 @@ Regression: n/a greenfield — suite above is the regression base from day 1. Da
 | D11 | Cost formula includes cache-read/write tokens with their price fields | cache-dominated traffic (Claude Code) otherwise misstates spend and caps (adversarial F5) | in/out tokens only |
 | D12 | `aiswap serve` runs as a user-session autostart app, never a Windows system service | Credential Manager/DPAPI secrets are per-user; a SYSTEM service could not read them | Windows Service |
 | D13 | Packaging: pyproject + uv tool primary; PyInstaller-built Windows .exe installer secondary; cross-OS via uv (launchd/systemd user units for autostart) | owner wants both paths on all OSes (Q15); uv matches owner tooling | single distribution path |
+| D14 | Requests are routed automatically to every enabled account whose catalogue lists the model, in account order; an account with an empty catalogue stays eligible; a pinned pool only overrides the order | owner directive 2026-12-06 ("it should be from the caller ... the gateway covers the swap") and FR-009; supersedes "non-routable until mapped" in FR-015/AC-11 (the default rule is "any account that lists it") | one manually created pool per model |
+| D15 | Only account-level failures (rate limit, timeout, network, 5xx, auth) put an account into cooldown; request-specific errors (unknown model, bad request) fail over without cooling | a mistyped model name must not take a healthy account offline | cooling on every upstream error |
 
 ## 17. Open items
 

@@ -14,14 +14,18 @@ import type {
 
 const TOKEN_KEY = 'aiswap_token'
 
-/** Token injected by the gateway into the served SPA (loopback); localStorage overrides. */
+/** Token injected by the gateway into the page it serves (loopback). It wins over a pasted one. */
 function bootToken(): string {
   const injected = (window as unknown as { __AISWAP_TOKEN__?: string }).__AISWAP_TOKEN__
   return typeof injected === 'string' ? injected : ''
 }
 
+export function hasBootToken(): boolean {
+  return bootToken() !== ''
+}
+
 export function getToken(): string {
-  return localStorage.getItem(TOKEN_KEY) || bootToken()
+  return bootToken() || localStorage.getItem(TOKEN_KEY) || ''
 }
 
 export function setToken(token: string): void {
@@ -99,6 +103,11 @@ export const api = {
     entries: { account_id: string; position: number; preferred: boolean }[],
   ) => request<Pool>(`/api/pools/${group}`, { method: 'PUT', body: json({ entries }) }),
   deletePool: (group: string) => request<void>(`/api/pools/${group}`, { method: 'DELETE' }),
+  poolFromModel: (model_id: string) =>
+    request<{ group: string; entries: number }>('/api/pools/from-model', {
+      method: 'POST',
+      body: json({ model_id }),
+    }),
   testPool: (group: string) =>
     request<{ results: { account_id: string; ok: boolean; latency_ms: number; detail: string }[] }>(
       `/api/pools/${group}/test`,
@@ -132,6 +141,6 @@ export const api = {
   settings: () => request<Settings>('/api/settings'),
   patchSettings: (body: Partial<Settings>) =>
     request<Settings>('/api/settings', { method: 'PATCH', body: json(body) }),
-  catalog: () => request<CatalogModel[]>('/api/catalog?status=new'),
+  catalog: () => request<CatalogModel[]>('/api/catalog'),
   clients: () => request<ClientsResponse>('/api/clients'),
 }

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
-import { getToken, setToken, api } from '../api'
+import { api, getToken, hasBootToken, setToken } from '../api'
 import { btn, Card, inputCls, labelCls, Loading, PageHeader } from '../components/ui'
 import { useT } from '../i18n'
 import { useUI } from '../store'
@@ -172,32 +172,34 @@ export function Settings() {
             </button>
           </div>
           <p className="mt-2 text-[11px] text-dim">{t('settings.token_hint')}</p>
-          <form
-            className="mt-3 flex items-end gap-2"
-            onSubmit={(e) => {
-              e.preventDefault()
-              if (tokenDraft.trim()) {
-                setToken(tokenDraft.trim())
-                setTokenDraft('')
-                setCopied(false)
-              }
-            }}
-          >
-            <div className="flex-1">
-              <label className={labelCls} htmlFor="s-token">{t('settings.token_new')}</label>
-              <input
-                id="s-token"
-                type="password"
-                className={inputCls}
-                data-testid="token-input"
-                value={tokenDraft}
-                onChange={(e) => setTokenDraft(e.target.value)}
-              />
-            </div>
-            <button type="submit" className={btn} data-testid="token-set" disabled={!tokenDraft.trim()}>
-              {t('settings.token_set')}
-            </button>
-          </form>
+          {!hasBootToken() && (
+            <form
+              className="mt-3 flex items-end gap-2"
+              onSubmit={(e) => {
+                e.preventDefault()
+                if (tokenDraft.trim()) {
+                  setToken(tokenDraft.trim())
+                  setTokenDraft('')
+                  setCopied(false)
+                }
+              }}
+            >
+              <div className="flex-1">
+                <label className={labelCls} htmlFor="s-token">{t('settings.token_new')}</label>
+                <input
+                  id="s-token"
+                  type="password"
+                  className={inputCls}
+                  data-testid="token-input"
+                  value={tokenDraft}
+                  onChange={(e) => setTokenDraft(e.target.value)}
+                />
+              </div>
+              <button type="submit" className={btn} data-testid="token-set" disabled={!tokenDraft.trim()}>
+                {t('settings.token_set')}
+              </button>
+            </form>
+          )}
         </Card>
       </div>
     </div>

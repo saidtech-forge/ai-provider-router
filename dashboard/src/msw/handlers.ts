@@ -12,11 +12,13 @@ import {
   usage,
   usageEvents,
 } from './data'
-import type { Account } from '../types'
+import type { Account, CapPut, Pool } from '../types'
 
 declare global {
   interface Window {
     __poolPuts?: unknown[]
+    __poolFromModel?: unknown[]
+    __capsPuts?: unknown[]
     __createdAccounts?: unknown[]
     __verifyCalls?: string[]
     __deletedAccounts?: string[]
@@ -103,6 +105,25 @@ export const handlers = [
 
   http.get('*/api/pools', () => ok(pools)),
 
+  http.post('*/api/pools/from-model', async ({ request }) => {
+    const body = (await request.json()) as { model_id: string }
+    ;(window.__poolFromModel ??= []).push(body)
+    const created: Pool = {
+      group_name: body.model_id,
+      entries: accounts.slice(0, 1).map((a, i) => ({
+        account_id: a.id,
+        position: i + 1,
+        preferred: i === 0,
+        label: a.label,
+        provider: a.provider,
+        state: a.state,
+      })),
+      suggestions: [],
+    }
+    pools.push(created)
+    return ok({ group: body.model_id, entries: created.entries.length }, 201)
+  }),
+
   http.put('*/api/pools/:group', async ({ request, params }) => {
     const group = params.group as string
     const body = (await request.json()) as {
@@ -182,12 +203,11 @@ export const handlers = [
 
   http.put('*/api/caps/:accountId', async ({ request, params }) => {
     const id = params.accountId as string
-    const body = (await request.json()) as { kind: string; limit_value: number; on_breach: string }
+    const body = (await request.json()) as CapPut
+    ;(window.__capsPuts ??= []).push({ id, ...body })
     caps[id] = body
     const acct = accounts.find((a) => a.id === id)
-    if (acct) {
-      acct.quotas = [{ ...body, kind: body.kind as 'requests' | 'tokens' | 'cost', on_breach: body.on_breach as 'demote' | 'disable' }]
-    }
+    if (acct) acct.quotas = [...acct.quotas.filter((q) => q.kind !== body.kind), body]
     return ok(body)
   }),
 

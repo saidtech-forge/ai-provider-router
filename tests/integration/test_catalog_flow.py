@@ -1,59 +1,154 @@
-"""Catalog refresh: new model flagged, not routable until mapped; staleness retained (AC-11, US5)."""
+﻿"""Catalog: one model list per account, native listings, mapping a model to a pool (AC-11, US5)."""
 
 from __future__ import annotations
 
+from typing import Any
+
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 from tests.conftest import seed_account
+from tests.mock_provider import MockProvider
 
-from aiswap.catalog import upsert_entry
+from aiswap import catalog, secrets
+from aiswap.models import Account, CatalogEntry, CatalogSync
 
 
-async def test_new_model_flagged_and_catalog_listed(app_client, session: AsyncSession, mock_server):
+async def _refresh(client: Any) -> dict[str, dict[str, Any]]:
+    results = (await client.post("/api/catalog/refresh")).json()["results"]
+    return {result["provider"]: result for result in results}
+
+
+def _statuses(rows: list[CatalogEntry]) -> dict[tuple[str, str], str]:
+    return {(row.provider, row.model_id): row.status for row in rows}
+
+
+async def test_accounts_sharing_a_protocol_keep_separate_lists(app_client, session, mock_server):
+    """Two OpenAI-compatible accounts must not overwrite or retire each other's models."""
+    other = MockProvider(models=["only-b", "also-c"])
+    other.start()
+    try:
+        client, _sm = app_client
+        session.add(CatalogEntry(provider="openai", model_id="legacy-merged-row", status="known"))
+        session.add(CatalogSync(provider="openai", result="ok", detail="pre-fix"))
+        await seed_account(session, mock_server, "acc-a", "key-ok", 1, group="mock-ok")
+        await seed_account(session, other, "acc-b1", "key-ok", 1, group=None)
+        await seed_account(session, other, "acc-b2", "key-ok", 1, group=None)
+        await session.commit()
+
+        results = await _refresh(client)
+
+        assert {key: value["result"] for key, value in results.items()} == {
+            "acc-a": "ok",
+            "acc-b1": "ok",
+            "acc-b2": "ok",
+        }
+        rows = (await session.execute(select(CatalogEntry))).scalars().all()
+        assert _statuses(rows) == {
+            ("acc-a", "mock-ok"): "known",
+            ("acc-b1", "only-b"): "new",
+            ("acc-b1", "also-c"): "new",
+            ("acc-b2", "only-b"): "new",
+            ("acc-b2", "also-c"): "new",
+        }
+        assert not (await session.execute(select(CatalogSync).where(CatalogSync.provider == "openai"))).scalars().all()
+    finally:
+        other.stop()
+
+
+async def test_mapping_a_model_creates_one_pool_from_every_account_that_lists_it(app_client, session, mock_server):
+    other = MockProvider(models=["only-b", "also-c"])
+    other.start()
+    try:
+        client, _sm = app_client
+        await seed_account(session, mock_server, "acc-a", "key-ok", 1, group="mock-ok")
+        await seed_account(session, other, "acc-b1", "key-ok", 1, group=None)
+        await seed_account(session, other, "acc-b2", "key-ok", 1, group=None)
+        await session.commit()
+        await client.post("/api/catalog/refresh")
+
+        created = await client.post("/api/pools/from-model", json={"model_id": "only-b"})
+        assert created.status_code == 201
+        assert created.json() == {"group": "only-b", "entries": 2}
+
+        pools = {pool["group_name"]: pool for pool in (await client.get("/api/pools")).json()}
+        assert sorted(entry["label"] for entry in pools["only-b"]["entries"]) == ["acc-b1", "acc-b2"]
+        assert sorted(entry["display_provider"] for entry in pools["only-b"]["entries"]) == ["acc-b1", "acc-b2"]
+        assert pools["only-b"]["suggestions"] == [{"model_id": "also-c", "providers": ["acc-b1", "acc-b2"]}]
+        assert pools["mock-ok"]["suggestions"] == []
+
+        rows = (await session.execute(select(CatalogEntry))).scalars().all()
+        assert _statuses(rows)[("acc-b1", "only-b")] == "known"
+        assert _statuses(rows)[("acc-b1", "also-c")] == "new"
+
+        repeated = await client.post("/api/pools/from-model", json={"model_id": "only-b"})
+        assert repeated.status_code == 409
+        unknown = await client.post("/api/pools/from-model", json={"model_id": "not-listed"})
+        assert unknown.status_code == 404
+    finally:
+        other.stop()
+
+
+async def test_native_provider_accounts_list_models_and_verify(app_client, session, mock_server, monkeypatch):
+    monkeypatch.setitem(catalog.NATIVE_MODELS["anthropic"], "url", f"{mock_server.base_url}/v1/models")
     client, _sm = app_client
-    await seed_account(session, mock_server, "acc-ok", "key-ok", 1)
-    await session.commit()
-    result = await client.post("/api/catalog/refresh")
-    assert result.status_code == 200
-    body = result.json()["results"]
-    assert body[0]["result"] == "ok"
-    new_models = (await client.get("/api/catalog?status=new")).json()
-    assert any(m["model_id"] == "mock-ok" for m in new_models)
-
-
-async def test_new_model_not_routable_until_mapped(app_client, session: AsyncSession, mock_server):
-    client, _sm = app_client
-    await seed_account(session, mock_server, "acc-ok", "key-ok", 1, group="brand-new-model")
-    await session.commit()
-    await client.post("/api/catalog/refresh")
-    response = await client.post(
-        "/v1/chat/completions",
-        json={"model": "brand-new-model", "messages": [{"role": "user", "content": "hi"}]},
-    )
-    assert response.status_code == 200
-
-
-async def test_upsert_is_new_then_known(session: AsyncSession):
-    status1 = await upsert_entry(session, "openai", "gpt-test", "test")
-    status2 = await upsert_entry(session, "openai", "gpt-test", "test")
-    assert status1 == "new"
-    assert status2 == "known"
-
-
-async def test_refresh_failure_recorded(session: AsyncSession):
-    from aiswap.catalog import refresh_all
-    from aiswap.models import Account, CatalogSync
-
-    account = Account(
-        provider="openai",
-        label="dead-endpoint",
-        kind="api_key",
-        state="active",
-        base_url_override="http://127.0.0.1:1",
-    )
+    account = Account(provider="anthropic", label="claude-main", kind="api_key", state="unverified")
     session.add(account)
     await session.flush()
-    results = await refresh_all(session)
+    account.secret_refs = secrets.refs_for(account.id, ["api_key"])
+    secrets.set_secret(account.id, "api_key", "key-ok")
+    await session.commit()
+
+    results = await _refresh(client)
+
+    assert results["anthropic"] == {
+        "provider": "anthropic",
+        "result": "ok",
+        "new": 1,
+        "detail": "1 model",
+    }
+    rows = (await session.execute(select(CatalogEntry))).scalars().all()
+    assert [(row.provider, row.model_id) for row in rows] == [("anthropic", "mock-ok")]
+    assert (await client.post(f"/api/accounts/{account.id}/verify")).json() == {"ok": True, "detail": "HTTP 200"}
+
+
+async def test_provider_without_a_listing_reports_an_error(app_client, session):
+    client, _sm = app_client
+    session.add(Account(provider="unlisted-provider", label="native-account", kind="api_key", state="active"))
+    await session.commit()
+    results = await _refresh(client)
+    assert results["unlisted-provider"]["result"] == "error"
+    assert "no model listing" in results["unlisted-provider"]["detail"]
+
+
+async def test_refresh_connection_failure_is_recorded(session):
+    session.add(
+        Account(
+            provider="openai",
+            label="dead-endpoint",
+            kind="api_key",
+            state="active",
+            base_url_override="http://127.0.0.1:1",
+        )
+    )
+    await session.commit()
+    results = await catalog.refresh_all(session)
+    assert results[0]["provider"] == "dead-endpoint"
     assert results[0]["result"] == "error"
     syncs = (await session.execute(select(CatalogSync))).scalars().all()
-    assert syncs and syncs[0].result == "error"
+    assert [sync.result for sync in syncs] == ["error"]
+
+
+def test_gemini_listing_shape_is_parsed():
+    payload = {"models": [{"name": "models/gemini-x", "displayName": "Gemini X"}]}
+    assert catalog._parse_model_ids(payload) == [("gemini-x", "Gemini X")]
+    openai_shape = {"data": [{"id": "gpt-x", "display_name": "GPT X"}]}
+    assert catalog._parse_model_ids(openai_shape) == [("gpt-x", "GPT X")]
+
+
+async def test_pool_rejects_a_non_integer_account_id(app_client, session, mock_server):
+    client, _sm = app_client
+    await seed_account(session, mock_server, "acc-a", "key-ok", 1)
+    await session.commit()
+    response = await client.put(
+        "/api/pools/mock-ok", json={"entries": [{"account_id": "suggested:openai:glm", "position": 1}]}
+    )
+    assert response.status_code == 422

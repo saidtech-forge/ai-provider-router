@@ -17,7 +17,7 @@ endpoint (ChatGPT desktop / Claude Desktop chat).
 git clone <this repo>; cd "ai agent swaps"
 uv sync
 cd dashboard; npm install; npm run build; cd ..   # builds SPA into src/aiswap/static
-uv run aiswap init       # wizard: language (en/ar), proxy token, first account + pool
+uv run aiswap init       # wizard: language (en/ar), proxy token, first account
 uv run aiswap serve      # gateway + dashboard on http://127.0.0.1:8787
 uv run aiswap service install   # optional: auto-start with Windows + tray
 ```
@@ -33,11 +33,11 @@ management:
 
 ```powershell
 uv run aiswap accounts add|list|enable|disable|remove|verify
-uv run aiswap pools set <model> --order acc-a,acc-b     # your swap sequence
-uv run aiswap usage show     # requests, tokens, estimated $, recent swaps
+uv run aiswap pools set <model> --order acc-a,acc-b     # optional: pin an order for one model
+uv run aiswap usage show     # requests, tokens, recent swaps (dollar costs: not available yet)
 uv run aiswap doctor         # one-screen diagnostics
 uv run aiswap clients        # copy-paste configs for every tool + limitations
-uv run aiswap refresh        # refresh model catalog + prices now
+uv run aiswap refresh        # refresh each account's model list now
 ```
 
 ## Tests / CI

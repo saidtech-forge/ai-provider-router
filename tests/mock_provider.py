@@ -34,8 +34,9 @@ def _chunk(model: str, delta: dict, finish: str | None = None, usage: dict | Non
     return f"data: {json.dumps(body)}\n\n"
 
 
-def build_mock_app() -> FastAPI:
+def build_mock_app(models: list[str] | None = None) -> FastAPI:
     app = FastAPI()
+    listed = [{"id": model, "object": "model"} for model in (models or ["mock-ok"])]
 
     @app.post("/chat/completions")
     @app.post("/v1/chat/completions")
@@ -51,6 +52,17 @@ def build_mock_app() -> FastAPI:
             )
         if auth.endswith("key-servererr"):
             return JSONResponse({"error": {"message": "boom"}}, status_code=500)
+        if model.startswith("missing-"):
+            return JSONResponse(
+                {
+                    "error": {
+                        "message": f"The model `{model}` does not exist",
+                        "type": "invalid_request_error",
+                        "code": "model_not_found",
+                    }
+                },
+                status_code=404,
+            )
         if body.get("stream"):
 
             async def gen() -> Any:
@@ -92,13 +104,14 @@ def build_mock_app() -> FastAPI:
     @app.get("/v1/models")
     @app.get("/models")
     async def models() -> dict[str, Any]:
-        return {"object": "list", "data": [{"id": "mock-ok", "object": "model"}]}
+        return {"object": "list", "data": listed}
 
     return app
 
 
 class MockProvider:
-    def __init__(self) -> None:
+    def __init__(self, models: list[str] | None = None) -> None:
+        self.models = models or ["mock-ok"]
         self.base_url = ""
         self.port = 0
         self._server: uvicorn.Server | None = None
@@ -110,7 +123,9 @@ class MockProvider:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
-        config = uvicorn.Config(build_mock_app(), host="127.0.0.1", port=self.port, log_level="error")
+        config = uvicorn.Config(
+            build_mock_app(self.models), host="127.0.0.1", port=self.port, log_level="error"
+        )
         self._server = uvicorn.Server(config)
         self._thread = threading.Thread(target=self._server.run, daemon=True)
         self._thread.start()

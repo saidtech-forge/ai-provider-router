@@ -21,6 +21,7 @@ export function Layout({ children }: { children: ReactNode }) {
   const items: { id: PageId; label: string }[] = [
     { id: 'status', label: t('nav.status') },
     { id: 'accounts', label: t('nav.accounts') },
+    { id: 'catalog', label: t('nav.catalog') },
     { id: 'pools', label: t('nav.pools') },
     { id: 'usage', label: t('nav.usage') },
     { id: 'notifications', label: t('nav.notifications') },

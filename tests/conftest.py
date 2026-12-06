@@ -16,7 +16,7 @@ from tests.mock_provider import MockProvider  # noqa: E402
 
 from aiswap import db as aiswap_db  # noqa: E402
 from aiswap import secrets  # noqa: E402
-from aiswap.config import Settings  # noqa: E402
+from aiswap.config import Settings, set_setting  # noqa: E402
 from aiswap.models import Account, PoolEntry  # noqa: E402
 from aiswap.proxy.app import create_app  # noqa: E402
 from aiswap.proxy.context import AppState, hash_token  # noqa: E402
@@ -67,6 +67,9 @@ def test_settings() -> Settings:
 @pytest.fixture()
 async def app_client(engine, mock_server, test_settings):
     sm = aiswap_db.make_sessionmaker(engine)
+    async with sm() as session:
+        await set_setting(session, "proxy_token_hash", hash_token(TOKEN))
+        await session.commit()
     state = AppState(sm, test_settings, static_dir=None)
     app = create_app(state)
     transport = httpx.ASGITransport(app=app)
@@ -83,7 +86,7 @@ async def seed_account(
     label: str,
     api_key: str,
     position: int,
-    group: str = "mock-ok",
+    group: str | None = "mock-ok",
     state: str = "active",
     provider: str = "openai",
 ) -> Account:
@@ -101,10 +104,9 @@ async def seed_account(
     secrets.set_secret(account.id, "api_key", api_key)
     session.add(account)
     await session.flush()
-    session.add(
-        PoolEntry(
-            group_name=group, position=position, account_id=account.id, preferred=position == 1
+    if group is not None:
+        session.add(
+            PoolEntry(group_name=group, position=position, account_id=account.id, preferred=position == 1)
         )
-    )
-    await session.flush()
+        await session.flush()
     return account

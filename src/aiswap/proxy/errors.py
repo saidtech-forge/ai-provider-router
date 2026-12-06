@@ -49,8 +49,8 @@ class ProtocolErrors:
 
     def no_pool(self, model: str) -> JSONResponse:
         message = (
-            f"model_not_found: no pool configured for '{model}'. "
-            f"Create one: aiswap pools set {model} --order <accounts>"
+            f"model_not_found: no enabled account lists '{model}'. "
+            "Check the model name, or run `aiswap refresh` after adding accounts."
         )
         return (
             openai_error(404, message, "invalid_request_error", "model_not_found")
@@ -67,7 +67,14 @@ class ProtocolErrors:
         )
 
     def chain_exhausted(self, chain: list[str], reasons: list[str]) -> JSONResponse:
-        detail = "; ".join(f"{label}: {reason}" for label, reason in zip(chain, reasons, strict=False))
+        detail = "; ".join(reasons) or ", ".join(chain)
+        if reasons and all("error:NotFound" in reason for reason in reasons):
+            message = f"model_not_found: no account could serve this model [{detail}]"
+            return (
+                openai_error(404, message, "invalid_request_error", "model_not_found")
+                if self.protocol == "openai"
+                else anthropic_error(404, "not_found_error", message)
+            )
         message = f"aiswap: every account in the pool failed [{detail}]"
         return (
             openai_error(502, message, "aiswap_upstream_failure", "aiswap_chain_exhausted")

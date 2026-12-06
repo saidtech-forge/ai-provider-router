@@ -134,7 +134,7 @@ export function Status() {
               className="flex flex-wrap items-center gap-3 border border-edge bg-panel2 px-3 py-2"
             >
               <span className="text-fg">{a.label}</span>
-              <span className="text-dim">{a.provider}</span>
+              <span className="text-dim">{a.display_provider || a.provider}</span>
               <StateBadge state={a.state} />
               {a.disabled_reason && <span className="text-[12px] text-muted">{a.disabled_reason}</span>}
             </li>

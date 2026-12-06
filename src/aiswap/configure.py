@@ -90,20 +90,19 @@ def configure_opencode(pools: list[str]) -> str:
     data = _read_json(path)
     providers = data.setdefault("providers", {})
     models: dict[str, Any] = {}
-    for group in pools[:20]:
+    for group in pools[:100]:
         models[group] = {"name": group}
     providers["aiswap"] = {
         "name": "aiswap gateway",
         "package": "@opencode/ai/providers/openai-compatible",
         "settings": {"baseURL": BASE_URL, "apiKey": _get_token()},
-        "models": models or {"glm-5.3": {"name": "add your pools as models"}},
+        "models": models or {"your-model-id": {"name": "run aiswap refresh, then configure again"}},
     }
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
     note = (
         _write_result(path, backup, "opencode")
-        + "\nusage: opencode → model 'aiswap/<group>' (groups: "
-        + ", ".join(pools[:10] or ["add pools via aiswap pools set"])
-        + ")"
+        + "\nusage: in opencode pick 'aiswap/<model>' - any model your accounts list is routed automatically"
+        + f" ({len(models)} available)"
     )
     return note
 
@@ -115,7 +114,7 @@ def configure_continue(pools: list[str]) -> str:
     if "# aiswap-begin" in existing:
         return f"already configured: {path} (aiswap block present)"
     backup = _backup(path)
-    model = pools[0] if pools else "glm-5.3"
+    model = pools[0] if pools else "your-model-id"
     token = _get_token()
     block = (
         f"# aiswap-begin (managed by aiswap — safe to delete)\n"

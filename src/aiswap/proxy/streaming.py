@@ -11,7 +11,7 @@ from typing import Any
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from aiswap import engine, ledger, router, secrets
+from aiswap import catalog, engine, ledger, router, secrets
 from aiswap.config import Settings
 from aiswap.models import Account, CatalogEntry
 from aiswap.notifier import swap_notification
@@ -36,7 +36,7 @@ class RequestMeta:
 
 async def prices_for(session: AsyncSession, account: Account, served_model: str) -> ledger.Prices:
     model_id = served_model.split("/", 1)[-1]
-    entry = await session.get(CatalogEntry, (account.provider, model_id))
+    entry = await session.get(CatalogEntry, (catalog.catalog_key(account), model_id))
     if entry is None:
         return ledger.Prices()
     return ledger.Prices(

@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { Locale } from './types'
 
-export type PageId = 'status' | 'accounts' | 'pools' | 'usage' | 'notifications' | 'settings'
+export type PageId = 'status' | 'accounts' | 'catalog' | 'pools' | 'usage' | 'notifications' | 'settings'
 
 interface UIState {
   locale: Locale
@@ -11,7 +11,7 @@ interface UIState {
   setPage: (page: PageId) => void
 }
 
-const pageIds: PageId[] = ['status', 'accounts', 'pools', 'usage', 'notifications', 'settings']
+const pageIds: PageId[] = ['status', 'accounts', 'catalog', 'pools', 'usage', 'notifications', 'settings']
 
 function pageFromHash(): PageId {
   if (typeof window === 'undefined') return 'status'

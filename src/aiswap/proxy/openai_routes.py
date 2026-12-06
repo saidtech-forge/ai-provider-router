@@ -6,10 +6,9 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
 
+from aiswap import catalog
 from aiswap import router as pool_router
-from aiswap.models import CatalogEntry
 from aiswap.proxy.context import guard, runner_for
 from aiswap.proxy.errors import ProtocolErrors
 
@@ -79,27 +78,21 @@ async def completions(request: Request) -> Any:
 
 @router.get("/models")
 async def models(request: Request) -> dict[str, Any]:
+    """Every model a caller can request, shaped for both OpenAI and Anthropic list clients."""
     _runner, _errors, state = runner_for(request, "openai")
     async with state.session_factory() as session:
-        groups = (
-            await session.execute(
-                select(_pool_group_column()).distinct().order_by(_pool_group_column())
-            )
-        ).scalars().all()
-        catalog = (
-            await session.execute(select(CatalogEntry).where(CatalogEntry.status != "retired"))
-        ).scalars().all()
-    seen: set[str] = set()
-    data = [{"id": group, "object": "model", "owned_by": "aiswap-pool"} for group in groups]
-    for entry in catalog:
-        suffixed = f"{entry.provider}/{entry.model_id}"
-        if entry.model_id not in groups and suffixed not in seen:
-            seen.add(suffixed)
-            data.append({"id": suffixed, "object": "model", "owned_by": entry.provider})
-    return {"object": "list", "data": data}
-
-
-def _pool_group_column() -> Any:
-    from aiswap.models import PoolEntry  # noqa: PLC0415
-
-    return PoolEntry.group_name
+        listed = await catalog.routable_models(session)
+    return {
+        "object": "list",
+        "has_more": False,
+        "data": [
+            {
+                "id": model_id,
+                "object": "model",
+                "type": "model",
+                "owned_by": "aiswap",
+                "display_name": display_name or model_id,
+            }
+            for model_id, display_name in listed
+        ],
+    }

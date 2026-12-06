@@ -37,3 +37,29 @@ test('oauth kind requires tos acknowledgement before submit', async ({ page }) =
   await page.getByTestId('tos-checkbox').check()
   await expect(page.getByTestId('add-submit')).toBeEnabled()
 })
+
+test('a legacy cap kind is shown as not enforced and does not break the caps dialog', async ({ page }) => {
+  await page.goto('/')
+  await page.getByTestId('nav-accounts').click()
+  await expect(page.getByTestId('account-row').nth(2)).toContainText('requests ≤ 100 (not enforced)')
+
+  await page.getByTestId('caps-acct-03').click()
+  await expect(page.getByTestId('cap-kind')).toHaveValue('rpm')
+})
+
+test('caps offer only kinds the gateway enforces and spend is sent as micro-dollars', async ({ page }) => {
+  await page.goto('/')
+  await page.getByTestId('nav-accounts').click()
+  await page.getByTestId('caps-acct-03').click()
+  const dialog = page.getByTestId('caps-dialog')
+  await expect(dialog).toBeVisible()
+  await expect(page.getByTestId('cap-kind').locator('option')).toHaveCount(3)
+
+  await page.getByTestId('cap-kind').selectOption('monthly_usd')
+  await page.locator('#cap-limit').fill('25')
+  await dialog.getByRole('button', { name: 'save' }).click()
+  await expect(dialog).not.toBeVisible()
+
+  const puts = (await page.evaluate(() => window.__capsPuts)) as unknown[]
+  expect(puts).toEqual([{ id: 'acct-03', kind: 'monthly_usd', limit_value: 25_000_000, on_breach: 'demote' }])
+})

@@ -116,9 +116,11 @@ async def check_caps(session: AsyncSession, account_id: int) -> list[AccountQuot
         elif quota.kind == "daily_usd":
             since = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
             used = await _sum_cost(session, account_id, since)
-        else:  # monthly_usd
+        elif quota.kind == "monthly_usd":
             since = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
             used = await _sum_cost(session, account_id, since)
+        else:
+            continue
         if used >= quota.limit_value:
             breached.append(quota)
     return breached

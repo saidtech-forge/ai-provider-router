@@ -47,7 +47,7 @@ export interface DoctorResponse {
 }
 
 export interface Quota {
-  kind: 'requests' | 'tokens' | 'cost'
+  kind: 'rpm' | 'daily_usd' | 'monthly_usd'
   limit_value: number
   on_breach: 'demote' | 'disable'
 }
@@ -63,12 +63,13 @@ export interface PoolEntry {
   preferred: boolean
   label: string
   provider: string
+  display_provider?: string
   state: AccountState
 }
 
 export interface PoolSuggestion {
-  provider: string
   model_id: string
+  providers: string[]
 }
 
 export interface Pool {
