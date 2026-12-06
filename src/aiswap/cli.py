@@ -124,7 +124,7 @@ def serve(
     session_factory, settings = asyncio.run(_prepare())
     effective_port = port or settings.port
     state = AppState(session_factory, settings, static_dir=Path(__file__).parent / "static")
-    application = create_app(state, scan_on_start=not no_jobs)
+    application = create_app(state, scan_on_start=not no_jobs, enable_jobs=not no_jobs)
 
     import uvicorn  # noqa: PLC0415
 

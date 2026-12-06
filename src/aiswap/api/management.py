@@ -37,9 +37,16 @@ def _state(request: Request) -> Any:
 
 
 def _account_view(account: Account, remaining: int = 0) -> dict[str, Any]:
+    from urllib.parse import urlparse  # noqa: PLC0415
+
+    display = account.provider
+    if account.provider == "openai" and account.base_url_override:
+        host = urlparse(account.base_url_override).hostname or ""
+        display = host.removeprefix("api.").removeprefix("www.") or account.provider
     return {
         "id": account.id,
         "provider": account.provider,
+        "display_provider": display,
         "label": account.label,
         "kind": account.kind,
         "state": account.state,
@@ -275,6 +282,52 @@ async def delete_account(request: Request, account_id: int, confirm: bool = Fals
     return {"deleted": account_id}
 
 
+PROVIDER_NATIVE_MODELS: dict[str, dict[str, Any]] = {
+    # provider → {"url": ..., "headers": fn(key) -> dict}
+    "anthropic": {
+        "url": "https://api.anthropic.com/v1/models",
+        "headers": lambda key: {"x-api-key": key, "anthropic-version": "2023-06-01"},
+    },
+    "openai": {
+        "url": "https://api.openai.com/v1/models",
+        "headers": lambda key: {"Authorization": f"Bearer {key}"},
+    },
+    "gemini": {
+        "url": "https://generativelanguage.googleapis.com/v1beta/models",
+        "headers": lambda key: {"x-goog-api-key": key},
+    },
+}
+
+
+async def _provider_check(account: Account) -> tuple[bool, str]:
+    """Cheap reachability check for accounts without a base_url override."""
+    from json import loads  # noqa: PLC0415
+
+    import httpx  # noqa: PLC0415
+
+    key_ref = loads(account.secret_refs).get("api_key")
+    key = secrets.get_secret(key_ref) if key_ref else None
+    if not key:
+        return False, "no credential stored"
+    native = PROVIDER_NATIVE_MODELS.get(account.provider)
+    if native is not None:
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.get(native["url"], headers=native["headers"](key))
+        ok = response.status_code < 500 and response.status_code != 401 and response.status_code != 403
+        return ok, f"HTTP {response.status_code}"
+    from aiswap.discovery import KNOWN_BASE_URLS  # noqa: PLC0415
+
+    base = KNOWN_BASE_URLS.get(account.provider)
+    if base:
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.get(
+                f"{base.rstrip('/')}/models", headers={"Authorization": f"Bearer {key}"}
+            )
+        ok = response.status_code < 500 and response.status_code != 401 and response.status_code != 403
+        return ok, f"HTTP {response.status_code}"
+    return False, "provider-native check pending for this provider"
+
+
 @router.post("/accounts/{account_id}/verify", response_model=None)
 async def verify_account(request: Request, account_id: int) -> dict[str, Any] | JSONResponse:
     state = _state(request)
@@ -286,7 +339,6 @@ async def verify_account(request: Request, account_id: int) -> dict[str, Any] | 
 
     key_ref = loads(account.secret_refs).get("api_key")
     key = secrets.get_secret(key_ref) if key_ref else None
-    ok, detail = False, "no base_url; provider-native verify pending"
     if account.base_url_override and key:
         import httpx  # noqa: PLC0415
 
@@ -299,7 +351,18 @@ async def verify_account(request: Request, account_id: int) -> dict[str, Any] | 
             ok = response.status_code < 500
             detail = f"HTTP {response.status_code}"
         except Exception as exc:  # noqa: BLE001
-            detail = str(exc)
+            ok, detail = False, str(exc)
+    else:
+        try:
+            ok, detail = await _provider_check(account)
+        except Exception as exc:  # noqa: BLE001
+            ok, detail = False, str(exc)
+        if not ok and detail == "provider-native check pending for this provider":
+            async with state.session_factory() as session:
+                row = await session.get(Account, account_id)
+                if row is not None and row.state == "unverified":
+                    pass  # keep unverified — pending is not a failure
+            return {"ok": False, "detail": detail}
     async with state.session_factory() as session:
         account = await session.get(Account, account_id)
         if account is not None:

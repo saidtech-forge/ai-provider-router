@@ -13,6 +13,7 @@ export type AccountState =
 export interface AccountSummary {
   id: string
   provider: string
+  display_provider?: string
   label: string
   kind: AccountKind
   state: AccountState

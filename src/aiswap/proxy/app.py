@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
+from typing import Any
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
@@ -34,11 +36,56 @@ def _spa_response(state: AppState, asset_path: str | None) -> Response:
     token = state.spa_token() or ""
     injection = f'<script>window.__AISWAP_TOKEN__={json.dumps(token)}</script>'
     html = html.replace("<head>", "<head>\n    " + injection, 1)
-    return Response(html, media_type="text/html")
+    # hashed asset names + no-cache shell: stale tabs always fetch the fresh bundle map
+    return Response(html, media_type="text/html", headers={"Cache-Control": "no-cache"})
 
 
-def create_app(state: AppState, scan_on_start: bool = False) -> FastAPI:
-    app = FastAPI(title="aiswap", version="0.1.0", docs_url=None, redoc_url=None)
+def create_app(state: AppState, scan_on_start: bool = False, enable_jobs: bool = False) -> FastAPI:
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        tasks: list[Any] = []
+        if enable_jobs:
+            from aiswap.service.jobs import refresh_catalog_job, start_jobs, stop_jobs  # noqa: PLC0415
+
+            try:
+                await refresh_catalog_job(state.session_factory)
+            except Exception as exc:  # noqa: BLE001 — first-refresh failure must not stop serving
+                from aiswap.service.jobs import logger  # noqa: PLC0415
+
+                logger.warning("initial catalog refresh failed: %s", exc)
+            tasks = start_jobs(
+                state.session_factory,
+                state.settings.refresh_schedule_hours,
+                state.settings.retention_days,
+            )
+        if scan_on_start:
+            from aiswap.discovery import import_new  # noqa: PLC0415
+            from aiswap.discovery import scan as pc_scan
+            from aiswap.notifier import notify  # noqa: PLC0415
+
+            result = pc_scan()
+            async with state.session_factory() as session:
+                imported = await import_new(session, result)
+                await session.commit()
+                if imported:
+                    await notify(
+                        session,
+                        kind="system",
+                        title=f"PC scan: imported {len(imported)} credential(s)",
+                        detail=", ".join(sorted({c.label for c in imported})),
+                    )
+                    await session.commit()
+        yield
+        if tasks:
+            from aiswap.service.jobs import stop_jobs  # noqa: PLC0415
+
+            await stop_jobs(tasks)
+
+    app = FastAPI(
+        title="aiswap", version="0.1.0", docs_url=None, redoc_url=None, lifespan=lifespan
+    )
     app.state.gateway = state
 
     @app.exception_handler(GatewayError)

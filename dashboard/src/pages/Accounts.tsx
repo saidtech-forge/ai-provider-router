@@ -325,7 +325,7 @@ export function Accounts() {
             {rows.map((a) => (
               <tr key={a.id} data-testid="account-row" className="border-b border-edge/60">
                 <td className="py-2 pe-3 text-fg">{a.label}</td>
-                <td className="py-2 pe-3 text-muted">{a.provider}</td>
+                <td className="py-2 pe-3 text-muted">{a.display_provider || a.provider}</td>
                 <td className="py-2 pe-3 text-muted">{t(`kind.${a.kind}`)}</td>
                 <td className="py-2 pe-3">
                   <StateBadge state={a.state} />
