@@ -584,8 +584,8 @@ def configure_claude_code(
 
     if project is None and not global_:
         console.print(
-            "[yellow]choose --project <folder> (recommended) or --global. Globally, every Claude Code request "
-            "carries tools, skips a Claude plan and uses a paid API key.[/yellow]"
+            "[yellow]choose --project <folder> (recommended) or --global. Globally, every Claude Code session goes "
+            "through the gateway, which is slower than Claude Code using your plan directly.[/yellow]"
         )
         raise typer.Exit(2)
     target = project.resolve() if project else None

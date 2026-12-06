@@ -152,8 +152,8 @@ def configure_claude_code(models: list[str], project: Path | None = None, model:
         lines.append(f"added .claude/settings.local.json to {project / '.gitignore'}")
     if model and model.startswith("claude"):
         lines.append(
-            "note: Claude Code always sends tools, so a Claude model through the gateway skips a Claude plan "
-            "and uses an API-key account; leave Claude models unset to keep using your plan directly"
+            "note: a Claude model here is served by your connected Claude plan through the tool relay (slower than "
+            "Claude Code using the plan directly); with no plan connected it uses an API-key account"
         )
     lines.append("reload the VS Code window (or restart Claude Code) and run /status to check")
     return "\n".join(lines)

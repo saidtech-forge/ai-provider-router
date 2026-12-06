@@ -6,8 +6,8 @@ acknowledges the terms risk.
 
 Safety: every run disables all built-in tools (`--tools ""`) and MCP tools, allows one turn, keeps
 no session on disk, and runs in an empty directory, so a request can never make Claude read or
-change files. Requests that define tools are refused (the chain moves to an API-key account),
-because a CLI run cannot hand tool calls back to the caller.
+change files. This module serves plain requests; requests with tools go through `relay`, which
+offers the caller's tools to the CLI and hands Claude's tool calls back to the caller.
 """
 
 from __future__ import annotations
@@ -160,9 +160,17 @@ def _usage(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def stream_chunks(account: Account, payload: dict[str, Any], settings: Settings) -> AsyncIterator[Any]:
-    system, conversation = build_prompt(payload)
-    model = str(payload.get("model", "")) or "sonnet"
+async def isolation_args(folder: str) -> list[str]:
+    """Keep the owner's own Claude Code setup out of gateway runs: no hooks (plugins such as claude-mem
+    inject notes through them), and only project settings, whose project is an empty temp folder, so
+    user-level plugins, permissions and settings do not load. The login is not a setting and still works."""
+    settings_file = os.path.join(folder, "settings.json")
+    await asyncio.to_thread(Path(settings_file).write_text, json.dumps({"disableAllHooks": True}), "utf-8")
+    return ["--settings", settings_file, "--setting-sources", "project"]
+
+
+def cli_env(account: Account) -> dict[str, str]:
+    """Environment for a CLI run: the plan login only, no loop back here, no personal CLAUDE.md."""
     env = {**os.environ}
     env.pop("ANTHROPIC_API_KEY", None)  # the CLI must use the plan login, never an API key
     env.pop("ANTHROPIC_BASE_URL", None)  # and never loop back into this gateway
@@ -174,6 +182,13 @@ async def stream_chunks(account: Account, payload: dict[str, Any], settings: Set
     token = saved_token(account)
     if token:
         env["CLAUDE_CODE_OAUTH_TOKEN"] = token  # a `claude setup-token` profile; takes precedence over the login
+    return env
+
+
+async def stream_chunks(account: Account, payload: dict[str, Any], settings: Settings) -> AsyncIterator[Any]:
+    system, conversation = build_prompt(payload)
+    model = str(payload.get("model", "")) or "sonnet"
+    env = cli_env(account)
     semaphore = _semaphores.setdefault(account.id, asyncio.Semaphore(MAX_PARALLEL))
     async with semaphore:
         workdir = tempfile.mkdtemp(prefix="aiswap-claude-")  # stays empty: nothing for the CLI to find
@@ -185,6 +200,7 @@ async def stream_chunks(account: Account, payload: dict[str, Any], settings: Set
                 process = await asyncio.create_subprocess_exec(
                     *cli_command(),
                     *build_args(model, system_file),
+                    *(await isolation_args(promptdir)),
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,

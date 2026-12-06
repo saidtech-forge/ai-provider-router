@@ -166,10 +166,10 @@ def detect(connected_providers: set[str] | None = None) -> list[Subscription]:
             plan=plan,
             routable=True,
             status=claude_status,
-            reason="The gateway runs your real `claude` CLI for each request, with all of its tools "
-            "disabled, so it never touches your login tokens or files. Anthropic does not support "
-            "using plan logins through gateways: this is at your own risk, including possible account "
-            "suspension. Requests that use tools (agents) go to an API-key account instead.",
+            reason="The gateway runs your real `claude` CLI for each request, so it never touches your login "
+            "tokens. Its own tools stay off; agents (OpenCode, Cline, Claude Code) work through the tool relay, "
+            "where Claude's tool calls are handed back to the app that asked. Anthropic does not support "
+            "using plan logins through gateways: this is at your own risk, including possible account suspension.",
             next_step=claude_next,
             install_hint="" if installed else "npm i -g @anthropic-ai/claude-code",
         )

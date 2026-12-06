@@ -58,6 +58,7 @@ mock server (HTTP boundary only). CI mirrors this on GitHub Actions.
 Milestone 001 complete (see `specs/001-ai-provider-swap/`). Tool calls work in both protocols,
 streaming or not. A ChatGPT plan sign-in (OpenAI's own flow for open-source tools) is built but
 currently refused by OpenAI's preview token endpoint (`invalid_grant`), so it does not connect yet.
-A Claude Pro/Max plan can serve plain (tool-free) requests through your own `claude` CLI, with all
-of its tools disabled, after you acknowledge that Anthropic does not support this. Gemini plan
-logins are not routed (use an API key).
+A Claude Pro/Max plan serves both plain and agent requests through your own `claude` CLI, after
+you acknowledge that Anthropic does not support this: for agents, the caller's tools are offered to
+the CLI and Claude's tool calls are relayed back to the caller (OpenCode, Cline, Claude Code).
+Gemini plan logins are not routed (use an API key).

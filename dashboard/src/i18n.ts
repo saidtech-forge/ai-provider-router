@@ -56,7 +56,7 @@ export const en = {
   'subs.claude_risk':
     'Anthropic does not support using Pro/Max plan logins through a gateway. Using it this way is at your own risk and can lead to your Claude account being limited or suspended.',
   'subs.claude_safety':
-    'How it works: each request runs your own claude CLI with every tool disabled, one turn, no saved session, in an empty folder. The gateway never reads your login. Requests that use tools go to an API-key account.',
+    'How it works: each request runs your own claude CLI in an empty folder, with its own tools off, your hooks and plugins off, and no saved session. The gateway never reads your login. Agents (OpenCode, Cline, Claude Code) work too: Claude\'s tool calls are handed back to the app that asked, which runs them as usual.',
   'subs.claude_token': 'Profile token (optional, recommended for extra accounts)',
   'subs.claude_token_hint':
     'Run `claude setup-token` in a terminal, sign in with the account you want, and paste the token here. It lasts a year, is saved in Windows Credential Manager, and is only handed to the claude CLI. Leave empty to use your current login.',
@@ -317,7 +317,7 @@ export const ar: Record<MsgKey, string> = {
   'subs.claude_risk':
     'لا تدعم Anthropic استخدام اشتراكات Pro/Max عبر بوابة. هذا الاستخدام على مسؤوليتك وقد يؤدي إلى تقييد حساب Claude أو إيقافه.',
   'subs.claude_safety':
-    'طريقة العمل: كل طلب يشغّل أداة claude الخاصة بك مع تعطيل جميع الأدوات، دورة واحدة، دون حفظ الجلسة، وفي مجلد فارغ. البوابة لا تقرأ بيانات دخولك. الطلبات التي تستخدم أدوات تذهب إلى حساب بمفتاح API.',
+    'طريقة العمل: كل طلب يشغّل أداة claude الخاصة بك في مجلد فارغ، مع إيقاف أدواتها وإيقاف الإضافات والخطافات لديك، ودون حفظ الجلسة. البوابة لا تقرأ بيانات دخولك. الوكلاء (OpenCode وCline وClaude Code) يعملون أيضًا: تُعاد استدعاءات الأدوات من Claude إلى التطبيق الذي طلبها لينفّذها كالمعتاد.',
   'subs.claude_token': 'رمز الملف الشخصي (اختياري، يُنصح به للحسابات الإضافية)',
   'subs.claude_token_hint':
     'شغّل `claude setup-token` في الطرفية، وسجّل الدخول بالحساب المطلوب، ثم الصق الرمز هنا. صالح لمدة سنة، ويُحفظ في مدير بيانات اعتماد Windows، ولا يُسلَّم إلا لأداة claude. اتركه فارغًا لاستخدام تسجيل دخولك الحالي.',

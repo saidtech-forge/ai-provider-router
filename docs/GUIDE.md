@@ -62,14 +62,17 @@ aiswap accounts list
   - **Claude Pro/Max plan, at your own risk.** Anthropic does not support plan logins through a
     gateway, and your Claude account could be limited or suspended. If you accept that, click
     **connect Claude** and tick the acknowledgement. How it works and what it costs:
-    - Each request runs your **real `claude` CLI** with **every tool disabled**, one turn, no
-      saved session, in an empty folder, and without your personal `CLAUDE.md`. The gateway never
-      reads your login and never calls Anthropic's API with it.
-    - **Requests that use tools (agents) skip the plan** and go to your API-key account, because a
-      CLI run cannot hand tool calls back. Plain chat and completions use the plan.
-    - Each request takes **about 10 seconds** and carries about **8,000 tokens** of Claude Code's
-      own context against your plan's limits. Cost shows `$0` (flat plan). When the plan limit is
-      hit, the account rests and the gateway moves on to your other accounts.
+    - Each request runs your **real `claude` CLI** in an empty folder, with its own tools off, your
+      hooks, plugins and personal `CLAUDE.md` off, and no saved session. The gateway never reads your
+      login and never calls Anthropic's API with it.
+    - **Agents work on the plan too (tool relay).** When OpenCode, Cline or Claude Code send tools,
+      the gateway offers those tools to the CLI; when Claude calls one, the call goes back to the app,
+      which runs it as usual, and the result goes back to Claude. To the app the plan behaves like an
+      API key. A paused session waits up to 15 minutes for the app's tool results; after that, or after
+      a gateway restart, the conversation is replayed from the text, so nothing breaks.
+    - Speed: a plain answer takes a few seconds; an agent task like "read a file and write a new one"
+      took 10-13 s end to end in tests. Cost shows `$0` (flat plan). When the plan limit is hit, the
+      account rests until the stated reset and the gateway moves on to your other accounts.
     - **Extra Claude accounts:** run `claude setup-token`, sign in with that account, and paste
       the token in the connect dialog. It lasts a year, is saved in Windows Credential Manager and
       is only given to the CLI. Your normal Claude Code login is never touched.
@@ -146,11 +149,11 @@ aiswap configure all --rollback   # take them out again
 | **Cline / Roo / Kilo** | Manual (keys live in VS Code secret storage): provider "OpenAI Compatible", base URL `http://127.0.0.1:8787/v1`, your proxy token, any model id. `aiswap configure vscode` prints it | Switch the provider back |
 | **ChatGPT desktop / Claude Desktop chat** | Not possible: their endpoints are hard-wired | — |
 
-**Claude Code and your Claude plan.** Claude Code always sends tools, so through the gateway a
-*Claude* model skips your Max plan and uses a paid API key. Use the gateway in Claude Code for
-other models (GLM, Kimi, DeepSeek…); for Claude models leave it unconfigured and it uses Max
-directly. That is why `configure all` skips Claude Code and `claude-code` needs `--project` (or an
-explicit `--global`).
+**Claude models in OpenCode, Cline and Claude Code** are served by your connected Claude plan
+through the tool relay, with failover to your other Claude accounts and then to an API key. Claude
+Code on its own already uses your plan directly and faster, so the gateway is most useful there for
+other models (GLM, Kimi, DeepSeek…). That is why `configure all` skips Claude Code and
+`claude-code` needs `--project` (or an explicit `--global`).
 
 ## 5b. Scan your PC for credentials you already have
 

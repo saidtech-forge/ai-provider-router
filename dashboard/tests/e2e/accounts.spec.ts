@@ -87,7 +87,7 @@ test('Claude plan connects only after the risk is acknowledged', async ({ page }
   await page.getByTestId('connect-claude').click()
   const dialog = page.getByTestId('claude-consent')
   await expect(dialog).toContainText('at your own risk')
-  await expect(dialog).toContainText('every tool disabled')
+  await expect(dialog).toContainText('tool calls are handed back')
   await expect(page.getByTestId('claude-submit')).toBeDisabled()
 
   await page.getByTestId('claude-ack').check()

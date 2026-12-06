@@ -132,7 +132,8 @@ async def test_requests_run_the_cli_with_every_tool_disabled(app_client, fake_cl
         assert len(events) == 3 and all(e.cost_micros == 0 for e in events)
 
 
-async def test_tool_requests_go_to_an_api_key_account(app_client, fake_cli, session, mock_server):
+async def test_tool_requests_are_served_by_the_plan_through_the_relay(app_client, fake_cli, session, mock_server):
+    """Agent traffic no longer skips the plan: the CLI is started with the caller's tools as an MCP server."""
     client, sm = app_client
     created = (await _connect(client)).json()
     backup = await seed_account(session, mock_server, "api-backup", "key-ok", 1, group=None)
@@ -152,12 +153,11 @@ async def test_tool_requests_go_to_an_api_key_account(app_client, fake_cli, sess
     )
 
     assert response.status_code == 200
-    assert response.json()["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "get_weather"
-    assert _calls(fake_cli) == []  # the CLI was never started for a tool request
+    argv = _calls(fake_cli)[-1]["argv"]
+    assert "--mcp-config" in argv and argv[argv.index("--allowedTools") + 1] == "mcp__aiswap__*"
     async with sm() as fresh:
         event = (await fresh.execute(select(UsageEvent))).scalars().one()
-        assert json.loads(event.failover_chain) == [created["label"], "api-backup"]
-        assert await fresh.get(Cooldown, created["id"]) is None  # a tool request says nothing about the plan
+        assert json.loads(event.failover_chain) == [created["label"]]
 
 
 @pytest.mark.parametrize("model", ["fake-limit", "fake-silent", "fake-weekly"])

@@ -132,7 +132,7 @@ def test_claude_code_rollback_keeps_other_settings(home, tmp_path):
 
 def test_claude_model_warning_and_global_mode(home):
     result = cfg.configure_claude_code([], None, "claude-sonnet-5-5")
-    assert "skips a Claude plan" in result
+    assert "tool relay" in result
     assert json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))["env"]["ANTHROPIC_MODEL"]
     assert "rolled back" in cfg.rollback_claude_code(None)
 
