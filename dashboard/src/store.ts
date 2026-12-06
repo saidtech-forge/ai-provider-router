@@ -14,6 +14,7 @@ interface UIState {
 const pageIds: PageId[] = ['status', 'accounts', 'pools', 'usage', 'notifications', 'settings']
 
 function pageFromHash(): PageId {
+  if (typeof window === 'undefined') return 'status'
   const h = window.location.hash.replace(/^#\/?/, '')
   return pageIds.includes(h as PageId) ? (h as PageId) : 'status'
 }

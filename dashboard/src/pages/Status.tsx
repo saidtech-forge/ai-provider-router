@@ -4,6 +4,7 @@ import { api } from '../api'
 import { Card, ErrorBox, Loading, PageHeader, PassFailBadge, StateBadge } from '../components/ui'
 import { useT } from '../i18n'
 import { formatDuration, formatTimestamp } from '../lib/format'
+import { useUI } from '../store'
 
 function CooldownRow({
   accountId,
@@ -36,11 +37,12 @@ function CooldownRow({
 
 function CatalogFreshness({ iso }: { iso: string }) {
   const t = useT()
+  const locale = useUI((s) => s.locale)
   const ageH = (Date.now() - new Date(iso).getTime()) / 3_600_000
   const fresh = ageH < 26
   return (
     <div>
-      <div className="text-fg">{formatTimestamp(iso, 'en')}</div>
+      <div className="text-fg">{formatTimestamp(iso, locale)}</div>
       <div className="mt-1">
         <span
           data-testid="catalog-badge"
