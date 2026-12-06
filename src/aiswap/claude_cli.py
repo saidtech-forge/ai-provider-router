@@ -21,6 +21,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 from aiswap.config import Settings
@@ -100,7 +101,9 @@ def build_prompt(payload: dict[str, Any]) -> tuple[str, str]:
     return "\n\n".join(system) or "You are a helpful assistant.", conversation
 
 
-def build_args(model: str, system: str) -> list[str]:
+def build_args(model: str, system_file: str) -> list[str]:
+    """The system prompt goes in a file: on Windows `claude` is a .CMD shim, and cmd.exe caps the command
+    line at 8191 characters and mangles quotes, % and newlines (Claude Code's own prompt exceeds that)."""
     return [
         "-p",
         "--output-format",
@@ -116,8 +119,8 @@ def build_args(model: str, system: str) -> list[str]:
         "--no-session-persistence",
         "--model",
         model,
-        "--system-prompt",
-        system,
+        "--system-prompt-file",
+        system_file,
     ]
 
 
@@ -173,12 +176,15 @@ async def stream_chunks(account: Account, payload: dict[str, Any], settings: Set
         env["CLAUDE_CODE_OAUTH_TOKEN"] = token  # a `claude setup-token` profile; takes precedence over the login
     semaphore = _semaphores.setdefault(account.id, asyncio.Semaphore(MAX_PARALLEL))
     async with semaphore:
-        workdir = tempfile.mkdtemp(prefix="aiswap-claude-")
+        workdir = tempfile.mkdtemp(prefix="aiswap-claude-")  # stays empty: nothing for the CLI to find
+        promptdir = tempfile.mkdtemp(prefix="aiswap-claude-prompt-")
+        system_file = os.path.join(promptdir, "system.txt")
+        await asyncio.to_thread(Path(system_file).write_text, system, "utf-8")
         try:
             try:
                 process = await asyncio.create_subprocess_exec(
                     *cli_command(),
-                    *build_args(model, system),
+                    *build_args(model, system_file),
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
@@ -239,6 +245,7 @@ async def stream_chunks(account: Account, payload: dict[str, Any], settings: Set
                 raise _classify(stderr.decode("utf-8", "replace"))
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
+            shutil.rmtree(promptdir, ignore_errors=True)
 
 
 async def open_stream(account: Account, payload: dict[str, Any], settings: Settings) -> Any:

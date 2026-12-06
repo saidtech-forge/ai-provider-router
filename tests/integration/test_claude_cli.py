@@ -124,7 +124,7 @@ async def test_requests_run_the_cli_with_every_tool_disabled(app_client, fake_cl
         assert call["ANTHROPIC_API_KEY"] is False and call["ANTHROPIC_BASE_URL"] is False
         assert call["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1"  # the owner's personal CLAUDE.md never loads
     last = calls[2]
-    assert last["argv"][last["argv"].index("--system-prompt") + 1] == "be brief"
+    assert last["system_prompt"] == "be brief"  # passed in a file, never on the command line
     assert "[user]\nfirst" in last["stdin"] and "[assistant]\nok" in last["stdin"]
     assert last["stdin"].endswith("[user]\nsecond")
     async with sm() as session:
@@ -262,3 +262,23 @@ async def test_a_weekly_limit_rests_the_account_until_its_stated_reset(app_clien
         cooldown = await session.get(Cooldown, created["id"])
         assert cooldown.reason == "quota" and cooldown.header_source == "retry-after"
         assert cooldown.duration_s > 3 * 3600  # far beyond the 30-minute default: rests until the reset
+
+
+async def test_a_huge_system_prompt_with_special_characters_survives(app_client, fake_cli):
+    """Claude Code's own system prompt is far longer than cmd.exe's 8191-character command line."""
+    client, _sm = app_client
+    await _connect(client)
+    system = ('Use "quotes", 100% care, & <tags>; ^carets^ and !bangs!\n' * 400).strip()
+
+    response = await client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "sonnet",
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": "hi"}],
+        },
+    )
+
+    assert response.status_code == 200
+    call = _calls(fake_cli)[-1]
+    assert call["system_prompt"] == system and len(system) > 20_000
+    assert all(len(arg) < 1000 for arg in call["argv"])

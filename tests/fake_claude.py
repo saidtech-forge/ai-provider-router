@@ -11,6 +11,10 @@ import sys
 argv = sys.argv[1:]
 prompt = sys.stdin.read()
 model = argv[argv.index("--model") + 1] if "--model" in argv else ""
+system_prompt = None
+if "--system-prompt-file" in argv:
+    with open(argv[argv.index("--system-prompt-file") + 1], encoding="utf-8") as prompt_file:
+        system_prompt = prompt_file.read()
 log = os.environ.get("FAKE_CLAUDE_LOG")
 if log:
     with open(log, "a", encoding="utf-8") as handle:
@@ -18,6 +22,7 @@ if log:
             json.dumps(
                 {
                     "argv": argv,
+                    "system_prompt": system_prompt,
                     "stdin": prompt,
                     "cwd_files": os.listdir("."),
                     "ANTHROPIC_API_KEY": "ANTHROPIC_API_KEY" in os.environ,

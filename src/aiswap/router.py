@@ -57,8 +57,24 @@ async def resolve_pool(session: AsyncSession, model: str) -> list[PoolEntry]:
     return automatic
 
 
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _cost_rank(account: Account, price_in: int | None) -> tuple[int, int, int]:
+    """Owner's rule: free and flat-rate first (plan logins, servers on this PC), then pay-per-token accounts
+    cheapest-first for this model, unknown prices last; ties keep the account order."""
+    from urllib.parse import urlparse  # noqa: PLC0415
+
+    flat = account.kind == "oauth_subscription" or urlparse(account.base_url_override or "").hostname in LOCAL_HOSTS
+    if flat:
+        return (0, 0, account.id)
+    if price_in is None:
+        return (2, 0, account.id)
+    return (1, price_in, account.id)
+
+
 async def auto_pool(session: AsyncSession, model: str) -> list[PoolEntry]:
-    """Accounts whose catalogue lists the model, in account order.
+    """Accounts whose catalogue lists the model, cheapest-to-use first (see _cost_rank).
 
     An account with no catalogue rows (its provider offers no model listing, or it has not
     been refreshed yet) cannot be ruled out, so it stays eligible: a wrong guess costs one
@@ -70,18 +86,24 @@ async def auto_pool(session: AsyncSession, model: str) -> list[PoolEntry]:
         )
     ).scalars().all()
     rows = (
-        await session.execute(select(CatalogEntry.provider, CatalogEntry.model_id, CatalogEntry.status))
+        await session.execute(
+            select(CatalogEntry.provider, CatalogEntry.model_id, CatalogEntry.status, CatalogEntry.price_in_micros)
+        )
     ).all()
     listed: dict[str, set[str]] = {}
-    for provider, model_id, status in rows:
+    price: dict[str, int | None] = {}
+    for provider, model_id, status, price_in in rows:
         models = listed.setdefault(provider, set())
         if status != "retired":
             models.add(model_id)
+            if model_id == model:
+                price[provider] = price_in
     eligible: list[Account] = []
     for account in accounts:
         catalogue = listed.get(catalog_key(account))
         if catalogue is None or model in catalogue:
             eligible.append(account)
+    eligible.sort(key=lambda account: _cost_rank(account, price.get(catalog_key(account))))
     return [
         PoolEntry(group_name=model, position=index, account_id=account.id, preferred=index == 1)
         for index, account in enumerate(eligible, start=1)

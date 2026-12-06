@@ -165,3 +165,41 @@ async def test_a_pinned_pool_overrides_the_automatic_order(app_client, session, 
     assert (await _chat(client, "mock-ok")).status_code == 200
 
     assert await _chains(session) == [["acc-b"], ["acc-a"]]
+
+
+async def test_automatic_order_puts_flat_rate_first_then_the_cheapest_price(app_client, session, mock_server):
+    from aiswap.models import Account, CatalogEntry
+
+    client, _sm = app_client
+    pricey = await seed_account(session, mock_server, "pricey-api", "key-ok", 1, group=None)
+    cheap = await seed_account(session, mock_server, "cheap-api", "key-ok", 1, group=None)
+    unknown = await seed_account(session, mock_server, "unknown-price", "key-ok", 1, group=None)
+    for remote in (pricey, cheap, unknown):  # mock servers run on 127.0.0.1; these stand for remote APIs
+        remote.base_url_override = f"https://{remote.label}.example.com/v1"
+    plan = Account(provider="claude-cli", label="max-plan", kind="oauth_subscription", state="active", secret_refs="{}")  # noqa: S106
+    session.add(plan)
+    await session.flush()
+    for key, price in (("pricey-api", 5_000_000), ("cheap-api", 100_000), ("unknown-price", None), ("max-plan", None)):
+        session.add(CatalogEntry(provider=key, model_id="mock-ok", status="known", price_in_micros=price))
+    await session.commit()
+
+    from aiswap import router
+
+    order = [e.account_id for e in await router.auto_pool(session, "mock-ok")]
+
+    assert order == [plan.id, cheap.id, pricey.id, unknown.id]
+
+
+async def test_a_server_on_this_pc_counts_as_free(app_client, session, mock_server):
+    client, _sm = app_client
+    paid = await seed_account(session, mock_server, "paid", "key-ok", 1, group=None)
+    local = await seed_account(session, mock_server, "local", "key-ok", 1, group=None)
+    paid.base_url_override = "https://api.example.com/v1"
+    local.base_url_override = mock_server.base_url.replace("127.0.0.1", "localhost")
+    await session.commit()
+
+    from aiswap import router
+
+    order = [e.account_id for e in await router.auto_pool(session, "mock-ok")]
+
+    assert order[0] == local.id and paid.id in order
