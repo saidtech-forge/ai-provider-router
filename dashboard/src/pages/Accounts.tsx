@@ -184,7 +184,7 @@ function SubscriptionsPanel() {
                 <span className="text-fg">{s.name}</span>
                 <span
                   data-testid={`sub-status-${s.id}`}
-                  className={s.status === 'not_supported' ? 'text-amber' : 'text-green'}
+                  className={s.status === 'not_supported' || s.status === 'blocked' ? 'text-amber' : 'text-green'}
                 >
                   {t(`subs.status_${s.status}` as 'subs.status_ready')}
                 </span>
@@ -201,10 +201,14 @@ function SubscriptionsPanel() {
                   type="button"
                   data-testid={`connect-${s.id}`}
                   className={`${btn} mt-2`}
-                  disabled={login.start.isPending}
+                  disabled={login.start.isPending || s.status === 'blocked'}
                   onClick={() => login.start.mutate(undefined)}
                 >
-                  {s.status === 'connected' ? t('subs.connect_again') : t('subs.connect')}
+                  {s.status === 'connected'
+                    ? t('subs.connect_again')
+                    : s.status === 'blocked'
+                      ? t('subs.blocked_button')
+                      : t('subs.connect')}
                 </button>
               ) : (
                 <p className="mt-2 text-[12px] text-fg">{s.next_step}</p>

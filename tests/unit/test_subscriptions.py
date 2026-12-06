@@ -27,7 +27,7 @@ def test_nothing_installed_nothing_signed_in(monkeypatch, tmp_path):
 
     assert set(found) == {"chatgpt", "claude", "gemini"}
     assert all(not item.cli_installed and not item.logged_in for item in found.values())
-    assert found["chatgpt"].routable and found["chatgpt"].status == "ready"
+    assert found["chatgpt"].routable and found["chatgpt"].status == "blocked"
     assert "npm i -g @openai/codex" in found["chatgpt"].install_hint
     assert not found["claude"].routable and found["claude"].status == "not_supported"
     assert not found["gemini"].routable and found["gemini"].status == "not_supported"
@@ -56,6 +56,14 @@ def test_logins_are_detected_without_exposing_any_token(monkeypatch, tmp_path):
     dumped = json.dumps([item.as_dict() for item in found.values()])
     for secret in (secret_codex, "rt-secret-value", "sk-ant-oat-secret"):
         assert secret not in dumped
+
+
+def test_chatgpt_is_ready_again_once_openai_accepts_the_sign_in(monkeypatch, tmp_path):
+    monkeypatch.setenv("AISWAP_FAKE_HOME", str(tmp_path))
+    monkeypatch.setattr(subscriptions.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(subscriptions, "CHATGPT_SIGNIN_BLOCKED", False)
+
+    assert _by_id(subscriptions.detect())["chatgpt"].status == "ready"
 
 
 def test_connected_chatgpt_account_is_reported_as_connected(monkeypatch, tmp_path):

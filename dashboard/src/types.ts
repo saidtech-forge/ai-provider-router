@@ -11,7 +11,7 @@ export interface Subscription {
   logged_in: boolean
   plan: string | null
   routable: boolean
-  status: 'connected' | 'ready' | 'not_supported'
+  status: 'connected' | 'ready' | 'blocked' | 'not_supported'
   reason: string
   next_step: string
   install_hint: string
