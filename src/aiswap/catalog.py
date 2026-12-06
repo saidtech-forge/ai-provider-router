@@ -134,6 +134,15 @@ def table_prices(account: Account, model_id: str) -> dict[str, int | None] | Non
     return None
 
 
+async def listing_request(account: Account) -> tuple[str, dict[str, str]] | None:
+    """Like listing_target, but a subscription login first obtains a fresh access token."""
+    if account.kind == "oauth_subscription":
+        from aiswap import chatgpt  # noqa: PLC0415
+
+        return chatgpt.MODELS_URL, {"Authorization": f"Bearer {await chatgpt.access_token(account)}"}
+    return listing_target(account)
+
+
 def _parse_models(payload: Any) -> list[dict[str, Any]]:
     """Accept the OpenAI/Anthropic shape ({"data": [{"id": ...}]}) and Gemini's ({"models": [{"name": "models/x"}]})."""
     items: Any = payload
@@ -146,7 +155,9 @@ def _parse_models(payload: Any) -> list[dict[str, Any]]:
         if isinstance(item, str):
             parsed.append({"id": item, "display": "", "prices": None})
         elif isinstance(item, dict):
-            model_id = item.get("id") or str(item.get("name") or "").removeprefix("models/")
+            if item.get("visibility") not in (None, "list"):
+                continue  # ChatGPT's list also carries hidden models
+            model_id = item.get("id") or item.get("slug") or str(item.get("name") or "").removeprefix("models/")
             if model_id:
                 display = item.get("display_name") or item.get("displayName") or item.get("name") or ""
                 if display == model_id or display.startswith("models/"):
@@ -232,7 +243,7 @@ async def routable_models(session: AsyncSession) -> list[tuple[str, str]]:
 
 async def refresh_account(session: AsyncSession, account: Account) -> tuple[int, str]:
     """Refresh one account's model list under its catalog key. Raises CatalogFetchError."""
-    target = listing_target(account)
+    target = await listing_request(account)
     if target is None:
         raise CatalogFetchError("no model listing available for this provider yet")
     url, headers = target
@@ -246,7 +257,7 @@ async def refresh_account(session: AsyncSession, account: Account) -> tuple[int,
     for model in _parse_models(response.json()):
         model_id = model["id"]
         seen.add(model_id)
-        prices = model["prices"] or table_prices(account, model_id)
+        prices = model["prices"] or (None if account.kind == "oauth_subscription" else table_prices(account, model_id))
         if await upsert_entry(session, key, model_id, model["display"], prices) == "new":
             fresh += 1
     await mark_missing_retired(session, key, seen)

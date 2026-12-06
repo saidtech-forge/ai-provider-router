@@ -4,10 +4,13 @@ import type {
   CatalogModel,
   ClientsResponse,
   DoctorResponse,
+  LoginStart,
+  LoginStatus,
   Notification,
   Pool,
   Settings,
   StatusResponse,
+  Subscription,
   UsageEventsResponse,
   UsageResponse,
 } from './types'
@@ -83,6 +86,14 @@ export const api = {
   scanPc: (dryRun = false) =>
     request<ScanResult>(`/api/accounts/scan?dry_run=${dryRun}`, { method: 'POST' }),
   accounts: () => request<Account[]>('/api/accounts'),
+  subscriptions: () => request<Subscription[]>('/api/subscriptions'),
+  chatgptLogin: (accountId?: string) =>
+    request<LoginStart>('/api/subscriptions/chatgpt/login', {
+      method: 'POST',
+      body: json(accountId ? { account_id: Number(accountId) } : {}),
+    }),
+  chatgptLoginStatus: (attemptId: string) =>
+    request<LoginStatus>(`/api/subscriptions/chatgpt/login/${attemptId}`),
   createAccount: (body: {
     provider: string
     label: string

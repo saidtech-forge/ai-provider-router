@@ -11,8 +11,9 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, field_validator
 from sqlalchemy import func, select
 
-from aiswap import catalog, ledger, secrets
+from aiswap import catalog, chatgpt, ledger, secrets
 from aiswap import cooldown as cooldown_mod
+from aiswap import engine as engine_mod
 from aiswap import router as pool_router
 from aiswap import subscriptions as subscriptions_mod
 from aiswap.audit import audit
@@ -141,6 +142,36 @@ async def subscriptions(request: Request) -> list[dict[str, Any]]:
         )
     found = await asyncio.to_thread(subscriptions_mod.detect, providers)
     return [item.as_dict() for item in found]
+
+
+class ChatGPTLoginIn(BaseModel):
+    account_id: int | None = None  # set to renew an existing ChatGPT account
+
+
+@router.post("/subscriptions/chatgpt/login", response_model=None)
+async def chatgpt_login(request: Request, body: ChatGPTLoginIn) -> dict[str, Any] | JSONResponse:
+    """Start a ChatGPT sign-in; the owner opens `authorize_url` and approves in the browser."""
+    state = _state(request)
+    reauth = None
+    async with state.session_factory() as session:
+        if body.account_id is not None:
+            account = await session.get(Account, body.account_id)
+            if account is None or not engine_mod.uses_chatgpt(account):
+                return JSONResponse({"detail": "not a ChatGPT account"}, status_code=404)
+            reauth = chatgpt.reauth_info(account)
+        host = await chatgpt.host_id(session)
+        await session.commit()
+    redirect = f"http://127.0.0.1:{request.url.port or state.settings.port}/auth/callback"
+    attempt, url = chatgpt.start_attempt(redirect, host, reauth)
+    return {"attempt_id": attempt.id, "authorize_url": url}
+
+
+@router.get("/subscriptions/chatgpt/login/{attempt_id}", response_model=None)
+async def chatgpt_login_status(attempt_id: str) -> dict[str, Any] | JSONResponse:
+    attempt = chatgpt.ATTEMPTS.get(attempt_id)
+    if attempt is None:
+        return JSONResponse({"detail": "unknown or expired sign-in"}, status_code=404)
+    return {"status": attempt.status, "detail": attempt.detail, "label": attempt.label}
 
 
 class AccountIn(BaseModel):
@@ -287,6 +318,8 @@ async def delete_account(request: Request, account_id: int, confirm: bool = Fals
         account = await session.get(Account, account_id)
         if account is None:
             return JSONResponse({"detail": "not found"}, status_code=404)
+        if engine_mod.uses_chatgpt(account):
+            await chatgpt.revoke(account)  # end the renewable session at OpenAI before the keys are wiped
         secrets.delete_account_secrets(account.secret_refs)
         entries = (
             await session.execute(select(PoolEntry).where(PoolEntry.account_id == account_id))
@@ -306,7 +339,10 @@ async def _provider_check(account: Account) -> tuple[bool, str]:
     """Reachability check for any account; 401/403 means the credential was rejected."""
     import httpx  # noqa: PLC0415
 
-    target = catalog.listing_target(account)
+    try:
+        target = await catalog.listing_request(account)
+    except Exception as exc:  # noqa: BLE001 — a login that cannot be renewed is a failed check
+        return False, f"sign in again ({type(exc).__name__})"
     if target is None:
         return False, PENDING_CHECK
     url, headers = target
@@ -635,8 +671,8 @@ async def _unpriced_models(session: Any, events: list[UsageEvent]) -> list[str]:
     missing: set[str] = set()
     for account_id, served in {(e.account_id, e.served_model) for e in events}:
         account = accounts.get(account_id)
-        if account is None:
-            continue
+        if account is None or account.kind == "oauth_subscription":
+            continue  # a subscription is a flat plan: there is no per-token price to be missing
         model_id = served.split("/", 1)[-1] if served.startswith(f"{account.provider}/") else served
         if not prices.get((catalog.catalog_key(account), model_id), False):
             missing.add(model_id)

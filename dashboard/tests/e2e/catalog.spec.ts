@@ -31,6 +31,7 @@ test('a model can be pinned from the models page', async ({ page }) => {
   await page.getByTestId('nav-catalog').click()
   await page.getByTestId('pin-glm-5.3').click()
 
-  const calls = (await page.evaluate(() => window.__poolFromModel)) as { model_id: string }[]
-  expect(calls).toEqual([{ model_id: 'glm-5.3' }])
+  await expect
+    .poll(() => page.evaluate(() => window.__poolFromModel))
+    .toEqual([{ model_id: 'glm-5.3' }])
 })

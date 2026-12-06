@@ -51,17 +51,33 @@ test('a custom endpoint asks for its base URL and a second account of one provid
   )
 })
 
-test('oauth kind requires tos acknowledgement before submit', async ({ page }) => {
+test('the add dialog is for API keys and points subscriptions to their own panel', async ({ page }) => {
   await page.goto('/')
   await page.getByTestId('nav-accounts').click()
   await page.getByTestId('add-account-btn').click()
 
-  await page.getByTestId('add-kind').selectOption('oauth')
+  await expect(page.getByTestId('add-kind')).toHaveCount(0)
   await expect(page.getByText('connected from the Subscriptions panel')).toBeVisible()
-  await expect(page.getByTestId('add-submit')).toBeDisabled()
+})
 
-  await page.getByTestId('tos-checkbox').check()
-  await expect(page.getByTestId('add-submit')).toBeEnabled()
+test('subscriptions panel connects ChatGPT and explains why Claude and Gemini are not routable', async ({ page }) => {
+  await page.goto('/')
+  await page.getByTestId('nav-accounts').click()
+
+  await expect(page.getByTestId('sub-chatgpt')).toContainText('codex-cli 0.163.0')
+  await expect(page.getByTestId('sub-chatgpt')).toContainText('plan: plus')
+  await expect(page.getByTestId('sub-status-claude')).toHaveText('not routable')
+  await expect(page.getByTestId('sub-claude')).toContainText('Add an Anthropic API key')
+  await expect(page.getByTestId('connect-claude')).toHaveCount(0)
+  await expect(page.getByTestId('connect-gemini')).toHaveCount(0)
+  await expect(page.getByTestId('sub-gemini')).toContainText('npm i -g @google/gemini-cli')
+
+  const popup = page.waitForEvent('popup')
+  await page.getByTestId('connect-chatgpt').click()
+  await popup
+  await expect(page.getByTestId('login-status')).toContainText('connected: chatgpt-owner')
+  const logins = (await page.evaluate(() => window.__logins)) as unknown[]
+  expect(logins).toEqual([{}])
 })
 
 test('a legacy cap kind is shown as not enforced and does not break the caps dialog', async ({ page }) => {

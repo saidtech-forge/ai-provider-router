@@ -17,7 +17,7 @@ import keyring
 
 SERVICE = os.environ.get("AISWAP_KEYRING_SERVICE", "aiswap")
 
-_FIELDS = ("api_key", "oauth_access", "oauth_refresh", "oauth_expiry")
+_FIELDS = ("api_key", "oauth_access", "oauth_refresh", "oauth_expiry", "oauth_id", "oauth_meta")
 # empirically verified: CredWrite fails above 1280 ASCII chars (2560-byte UTF-16 blob cap)
 CHUNK_SIZE = 1000
 

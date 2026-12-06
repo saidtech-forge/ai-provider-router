@@ -10,7 +10,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from aiswap.proxy import anthropic_routes, openai_routes
+from aiswap.proxy import anthropic_routes, oauth_routes, openai_routes
 from aiswap.proxy.context import AppState, GatewayAuthError
 from aiswap.proxy.streaming import GatewayError
 
@@ -103,6 +103,7 @@ def create_app(state: AppState, scan_on_start: bool = False, enable_jobs: bool =
 
     app.include_router(openai_routes.router)
     app.include_router(anthropic_routes.router)
+    app.include_router(oauth_routes.router)
 
     from aiswap.api.management import router as management_router  # noqa: PLC0415
 

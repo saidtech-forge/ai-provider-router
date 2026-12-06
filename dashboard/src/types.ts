@@ -1,6 +1,32 @@
 export type Locale = 'en' | 'ar'
 
-export type AccountKind = 'api_key' | 'oauth'
+export type AccountKind = 'api_key' | 'oauth' | 'oauth_subscription'
+
+export interface Subscription {
+  id: 'chatgpt' | 'claude' | 'gemini'
+  name: string
+  cli: string
+  cli_installed: boolean
+  cli_version: string | null
+  logged_in: boolean
+  plan: string | null
+  routable: boolean
+  status: 'connected' | 'ready' | 'not_supported'
+  reason: string
+  next_step: string
+  install_hint: string
+}
+
+export interface LoginStart {
+  attempt_id: string
+  authorize_url: string
+}
+
+export interface LoginStatus {
+  status: 'pending' | 'done' | 'error'
+  detail: string
+  label: string
+}
 
 export type AccountState =
   | 'active'

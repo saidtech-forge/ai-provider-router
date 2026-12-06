@@ -1,5 +1,6 @@
 import type {
   Account,
+  Subscription,
   CatalogModel,
   DoctorResponse,
   Notification,
@@ -27,6 +28,51 @@ function daysAgo(n: number, hour = 12): Date {
   d.setHours(hour, 0, 0, 0)
   return d
 }
+
+export const subscriptions: Subscription[] = [
+  {
+    id: 'chatgpt',
+    name: 'ChatGPT / Codex',
+    cli: 'codex',
+    cli_installed: true,
+    cli_version: 'codex-cli 0.163.0',
+    logged_in: true,
+    plan: 'plus',
+    routable: true,
+    status: 'ready',
+    reason: 'OpenAI allows open-source tools to use your ChatGPT plan through its own sign-in.',
+    next_step: 'Connect ChatGPT',
+    install_hint: '',
+  },
+  {
+    id: 'claude',
+    name: 'Claude Pro / Max',
+    cli: 'claude',
+    cli_installed: true,
+    cli_version: '2.1.336',
+    logged_in: true,
+    plan: 'max',
+    routable: false,
+    status: 'not_supported',
+    reason: "Anthropic does not permit routing requests through Claude plan credentials in other tools.",
+    next_step: 'Add an Anthropic API key (Accounts → Add) to route Claude models here',
+    install_hint: '',
+  },
+  {
+    id: 'gemini',
+    name: 'Gemini (Google account)',
+    cli: 'gemini',
+    cli_installed: false,
+    cli_version: null,
+    logged_in: false,
+    plan: null,
+    routable: false,
+    status: 'not_supported',
+    reason: "Google's terms call using Gemini CLI sign-in from other software a violation.",
+    next_step: 'Add a Gemini API key from Google AI Studio (free tier available) as an account',
+    install_hint: 'Optional: npm i -g @google/gemini-cli',
+  },
+]
 
 export const accounts: Account[] = [
   {

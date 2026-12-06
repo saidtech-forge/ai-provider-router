@@ -14,17 +14,15 @@ import {
   StateBadge,
 } from '../components/ui'
 import { useT } from '../i18n'
-import type { Account, AccountKind, Quota } from '../types'
+import type { Account, Quota } from '../types'
 
 function AddAccountDialog({ onClose }: { onClose: () => void }) {
   const t = useT()
   const qc = useQueryClient()
   const [provider, setProvider] = useState('openai')
   const [label, setLabel] = useState('')
-  const [kind, setKind] = useState<AccountKind>('api_key')
   const [apiKey, setApiKey] = useState('')
   const [baseUrl, setBaseUrl] = useState('')
-  const [tosAck, setTosAck] = useState(false)
   const [error, setError] = useState('')
 
   const create = useMutation({
@@ -32,8 +30,8 @@ function AddAccountDialog({ onClose }: { onClose: () => void }) {
       api.createAccount({
         provider,
         label,
-        kind,
-        ...(kind === 'api_key' && apiKey ? { api_key: apiKey } : {}),
+        kind: 'api_key',
+        ...(apiKey ? { api_key: apiKey } : {}),
         ...(provider === 'custom' && baseUrl ? { base_url_override: baseUrl } : {}),
       }),
     onSuccess: () => {
@@ -43,8 +41,6 @@ function AddAccountDialog({ onClose }: { onClose: () => void }) {
     },
     onError: (e) => setError(String(e)),
   })
-
-  const oauthBlocked = kind === 'oauth' && !tosAck
 
   return (
     <Dialog title={t('accounts.add_title')} onClose={onClose} testId="add-account-dialog">
@@ -88,22 +84,7 @@ function AddAccountDialog({ onClose }: { onClose: () => void }) {
             autoFocus
           />
         </div>
-        <div>
-          <label className={labelCls} htmlFor="add-kind">
-            {t('accounts.kind')}
-          </label>
-          <select
-            id="add-kind"
-            data-testid="add-kind"
-            className={inputCls}
-            value={kind}
-            onChange={(e) => setKind(e.target.value as AccountKind)}
-          >
-            <option value="api_key">{t('kind.api_key')}</option>
-            <option value="oauth">{t('kind.oauth')}</option>
-          </select>
-        </div>
-        {kind === 'api_key' && provider === 'custom' && (
+        {provider === 'custom' && (
           <div>
             <label className={labelCls} htmlFor="add-base-url">
               {t('accounts.base_url')}
@@ -121,38 +102,21 @@ function AddAccountDialog({ onClose }: { onClose: () => void }) {
             <p className="mt-1 text-[11px] text-dim">{t('accounts.base_url_hint')}</p>
           </div>
         )}
-        {kind === 'api_key' && (
-          <div>
-            <label className={labelCls} htmlFor="add-api-key">
-              {t('accounts.api_key')}
-            </label>
-            <input
-              id="add-api-key"
-              data-testid="add-api-key"
-              type="password"
-              className={inputCls}
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-            />
-            <p className="mt-1 text-[11px] text-dim">{t('accounts.api_key_hint')}</p>
-          </div>
-        )}
-        {kind === 'oauth' && (
-          <div className="space-y-2" data-testid="oauth-gate">
-            <p className="border border-amber/40 bg-amber/5 p-2 text-[12px] text-amber">
-              {t('accounts.oauth_note')}
-            </p>
-            <label className="flex items-center gap-2 text-muted">
-              <input
-                type="checkbox"
-                data-testid="tos-checkbox"
-                checked={tosAck}
-                onChange={(e) => setTosAck(e.target.checked)}
-              />
-              {t('accounts.tos_checkbox')}
-            </label>
-          </div>
-        )}
+        <div>
+          <label className={labelCls} htmlFor="add-api-key">
+            {t('accounts.api_key')}
+          </label>
+          <input
+            id="add-api-key"
+            data-testid="add-api-key"
+            type="password"
+            className={inputCls}
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+          />
+          <p className="mt-1 text-[11px] text-dim">{t('accounts.api_key_hint')}</p>
+        </div>
+        <p className="text-[11px] text-dim">{t('accounts.oauth_note')}</p>
         {error && (
           <p role="alert" className="text-red">
             {t('common.action_failed')}: {error}
@@ -162,17 +126,112 @@ function AddAccountDialog({ onClose }: { onClose: () => void }) {
           <button type="button" className={btn} onClick={onClose}>
             {t('common.cancel')}
           </button>
-          <button
-            type="submit"
-            data-testid="add-submit"
-            className={btn}
-            disabled={oauthBlocked || create.isPending}
-          >
+          <button type="submit" data-testid="add-submit" className={btn} disabled={create.isPending}>
             {t('accounts.add_submit')}
           </button>
         </div>
       </form>
     </Dialog>
+  )
+}
+
+function useChatGPTLogin() {
+  const qc = useQueryClient()
+  const [attempt, setAttempt] = useState<string | null>(null)
+
+  const start = useMutation({
+    mutationFn: (accountId?: string) => api.chatgptLogin(accountId),
+    onSuccess: (res) => {
+      setAttempt(res.attempt_id)
+      window.open(res.authorize_url, '_blank', 'noopener')
+    },
+  })
+
+  const statusQ = useQuery({
+    queryKey: ['chatgpt-login', attempt],
+    queryFn: () => api.chatgptLoginStatus(attempt as string),
+    enabled: attempt !== null,
+    refetchInterval: (q) => (q.state.data && q.state.data.status !== 'pending' ? false : 2000),
+  })
+
+  const finished = statusQ.data?.status === 'done' || statusQ.data?.status === 'error'
+  if (finished && statusQ.data?.status === 'done') {
+    void qc.invalidateQueries({ queryKey: ['accounts'] })
+    void qc.invalidateQueries({ queryKey: ['subscriptions'] })
+    void qc.invalidateQueries({ queryKey: ['catalog'] })
+  }
+  return { start, attempt, status: statusQ.data }
+}
+
+function SubscriptionsPanel() {
+  const t = useT()
+  const subsQ = useQuery({ queryKey: ['subscriptions'], queryFn: api.subscriptions })
+  const login = useChatGPTLogin()
+
+  if (subsQ.isLoading) return <Loading />
+  if (subsQ.isError) return <ErrorBox message={String(subsQ.error)} onRetry={() => subsQ.refetch()} />
+  const items = subsQ.data ?? []
+
+  return (
+    <Card className="mb-4">
+      <div data-testid="subscriptions-panel">
+        <h2 className="text-[13px] uppercase tracking-wider text-dim">{t('subs.title')}</h2>
+        <p className="mb-3 text-[12px] text-muted">{t('subs.subtitle')}</p>
+        <div className="grid gap-3 md:grid-cols-3">
+          {items.map((s) => (
+            <div key={s.id} data-testid={`sub-${s.id}`} className="border border-edge bg-[#0d1420] p-3">
+              <div className="flex items-center justify-between">
+                <span className="text-fg">{s.name}</span>
+                <span
+                  data-testid={`sub-status-${s.id}`}
+                  className={s.status === 'not_supported' ? 'text-amber' : 'text-green'}
+                >
+                  {t(`subs.status_${s.status}` as 'subs.status_ready')}
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] text-dim">
+                {t('subs.cli')}: {s.cli_installed ? `${s.cli} ${s.cli_version ?? ''}` : t('subs.cli_missing')} ·{' '}
+                {s.logged_in ? t('subs.signed_in') : t('subs.signed_out')}
+                {s.plan ? ` · ${t('subs.plan')}: ${s.plan}` : ''}
+              </p>
+              <p className="mt-2 text-[12px] text-muted">{s.reason}</p>
+              {s.install_hint && <p className="mt-1 text-[11px] text-dim">{s.install_hint}</p>}
+              {s.routable ? (
+                <button
+                  type="button"
+                  data-testid={`connect-${s.id}`}
+                  className={`${btn} mt-2`}
+                  disabled={login.start.isPending}
+                  onClick={() => login.start.mutate(undefined)}
+                >
+                  {s.status === 'connected' ? t('subs.connect_again') : t('subs.connect')}
+                </button>
+              ) : (
+                <p className="mt-2 text-[12px] text-fg">{s.next_step}</p>
+              )}
+            </div>
+          ))}
+        </div>
+        {login.attempt && (
+          <p
+            data-testid="login-status"
+            role="status"
+            className={login.status?.status === 'error' ? 'mt-3 text-red' : 'mt-3 text-muted'}
+          >
+            {login.status?.status === 'done'
+              ? `${t('subs.done')}: ${login.status.label}`
+              : login.status?.status === 'error'
+                ? `${t('subs.failed')}: ${login.status.detail}`
+                : t('subs.waiting')}
+          </p>
+        )}
+        {login.start.isError && (
+          <p role="alert" className="mt-3 text-red">
+            {t('common.action_failed')}: {String(login.start.error)}
+          </p>
+        )}
+      </div>
+    </Card>
   )
 }
 
@@ -323,6 +382,13 @@ export function Accounts() {
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['accounts'] }),
   })
 
+  const reconnect = useMutation({
+    mutationFn: (id: string) => api.chatgptLogin(id),
+    onSuccess: (res) => {
+      window.open(res.authorize_url, '_blank', 'noopener')
+    },
+  })
+
   const doVerify = useMutation({
     mutationFn: (id: string) => api.verifyAccount(id),
     onSuccess: (res, id) => setVerify((v) => ({ ...v, [id]: res.ok ? t('accounts.verify_ok') : t('accounts.verify_fail') })),
@@ -383,6 +449,7 @@ export function Accounts() {
         </div>
       )}
       {scanQ.isError && <ErrorBox message={String(scanQ.error)} onRetry={() => scanQ.mutate()} />}
+      <SubscriptionsPanel />
       <Card>
         <table className="w-full text-start text-[13px]">
           <thead>
@@ -434,6 +501,17 @@ export function Accounts() {
                     >
                       {t('accounts.verify')}
                     </button>
+                    {a.kind === 'oauth_subscription' && a.state === 'token_expired' && (
+                      <button
+                        type="button"
+                        className={btn}
+                        data-testid={`reconnect-${a.id}`}
+                        disabled={reconnect.isPending}
+                        onClick={() => reconnect.mutate(a.id)}
+                      >
+                        {t('subs.reconnect')}
+                      </button>
+                    )}
                     {(a.state === 'cooling' || a.state === 'quota_exhausted') && (
                       <button
                         type="button"

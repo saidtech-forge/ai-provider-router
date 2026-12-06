@@ -1,6 +1,7 @@
 import { HttpResponse, http, type JsonBodyType } from 'msw'
 import {
   accounts,
+  subscriptions,
   caps,
   catalog,
   clients,
@@ -20,6 +21,7 @@ declare global {
     __poolFromModel?: unknown[]
     __capsPuts?: unknown[]
     __createdAccounts?: unknown[]
+    __logins?: unknown[]
     __verifyCalls?: string[]
     __deletedAccounts?: string[]
   }
@@ -33,6 +35,18 @@ export const handlers = [
   http.get('*/api/doctor', () => ok(doctor)),
 
   http.get('*/api/accounts', () => ok(accounts)),
+
+  http.get('*/api/subscriptions', () => ok(subscriptions)),
+
+  http.post('*/api/subscriptions/chatgpt/login', async ({ request }) => {
+    const body = (await request.json()) as { account_id?: number }
+    ;(window.__logins ??= []).push(body)
+    return ok({ attempt_id: 'attempt-1', authorize_url: 'about:blank' })
+  }),
+
+  http.get('*/api/subscriptions/chatgpt/login/:id', () =>
+    ok({ status: 'done', detail: '', label: 'chatgpt-owner' }),
+  ),
 
   http.post('*/api/accounts', async ({ request }) => {
     const body = (await request.json()) as {

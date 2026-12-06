@@ -43,9 +43,23 @@ aiswap accounts list
 
 - Keys go straight into **Windows Credential Manager** — never into a file.
 - `aiswap accounts verify <id>` runs a cheap test call; enable/disable any account instantly.
-- Subscription logins (Claude Pro/Max, ChatGPT Plus, Gemini OAuth) are **planned (v0.2)** —
-  they require a per-provider feasibility check first. The system tells you this honestly;
-  nothing pretends to work.
+- **Several accounts of the same provider** work: add as many keys as you like (two Claude keys,
+  several OpenAI-compatible endpoints). Each has its own model list, so a model is routed to the
+  accounts that list it, and a limit on one key moves the request to the next.
+- **Subscription logins** are on the dashboard's Accounts page, in the **Subscriptions** panel
+  (it shows each CLI, its version and whether it is signed in):
+  - **ChatGPT / Codex plan** can be connected. Click **connect ChatGPT**, approve in the browser
+    tab that opens. This uses OpenAI's own "Sign in with ChatGPT" for open-source tools, with a
+    separate login of its own, so your Codex CLI session is never read, refreshed or logged out.
+    Add it again for another ChatGPT account. If its session ever expires, the account shows
+    **sign in again**. ChatGPT usage counts against your plan's limits (Plus has a shared 5-hour
+    limit), costs show as `$0` because the plan is flat, and when the plan limit is hit the
+    gateway moves on to your other accounts and tries it again later.
+  - **Claude Pro/Max and Gemini (Google account) are not routed.** Anthropic's terms do not allow
+    routing requests through Claude plan credentials in other tools and they enforce it; Google's
+    terms call it a violation that can suspend the account. The panel says so and names the safe
+    path: add an Anthropic or Gemini **API key** as an account. Claude Code and Gemini CLI keep
+    working directly with your plan; the gateway never touches those logins.
 
 ## 4. Models — automatic routing
 
@@ -77,6 +91,9 @@ aiswap pools list
 
 Dashboard: the **Pools** page shows pinned orders (reorder, remove, "test chain") and lists other
 models your accounts offer, each with a **pin order** button.
+
+**Tool calls** (what coding agents like Claude Code, opencode and Cline run on) pass through in
+both the OpenAI and Anthropic protocols, streamed or not, including images and `count_tokens`.
 
 ## 5. Point your tools at it — automatically
 
@@ -115,8 +132,8 @@ opencode provider keys with the right base URLs), **Codex** `auth.json` (API key
   dashboard Accounts page. **They are used for routing as soon as they list a requested model**
   — disable any account you do not want used.
 - The dashboard **Accounts → "scan PC"** button runs the same scan.
-- Subscription logins found on disk (ChatGPT/Codex, Claude Pro/Max OAuth) are reported as
-  `OAuth spike pending (v0.2)` — honestly gated, never silently imported.
+- Subscription logins found on disk (ChatGPT/Codex, Claude Pro/Max) are never imported; the
+  Subscriptions panel reports them and says what can be done (see section 3).
 - On this machine the scan finds your **zai / zai-coding-plan / opencode-go** keys from
   opencode and wires the Z.AI endpoints automatically.
 
@@ -190,8 +207,8 @@ the CLI follows the saved locale.
 - Prompts and responses are **not** stored — only metadata (tokens, cost, latency, swaps).
 - No telemetry, ever.
 - **Provider respect:** official API shapes, standard headers, strict rate-limit compliance.
-  Swaps are local — no other provider ever sees them. Note: consumer-subscription logins
-  (when they arrive in v0.2) carry each provider's own terms; you acknowledge per account.
+  Swaps are local — no other provider ever sees them. A ChatGPT plan connects only through
+  OpenAI's sanctioned sign-in; Claude and Gemini plan logins are deliberately not used.
 - `aiswap doctor` verifies database, keyring, accounts and catalog freshness.
 
 ## 11. Troubleshooting

@@ -62,6 +62,24 @@ class ChainRunner:
     async def _api_key_for(self, session: AsyncSession, account: Account) -> str | None:
         import json as _json  # noqa: PLC0415
 
+        if engine.uses_chatgpt(account):
+            from aiswap import chatgpt  # noqa: PLC0415
+            from aiswap.notifier import notify  # noqa: PLC0415
+
+            try:
+                return await chatgpt.access_token(account)
+            except chatgpt.LoginRequired:
+                account.state = "token_expired"
+                account.disabled_reason = "sign in again"
+                await notify(
+                    session,
+                    "system",
+                    f"{account.label}: sign in again",
+                    "The ChatGPT session can no longer be renewed. Reconnect it under Subscriptions.",
+                )
+                return None
+            except engine.UpstreamError:
+                return None
         refs = _json.loads(account.secret_refs)
         key_ref = refs.get("api_key")
         if key_ref is None:

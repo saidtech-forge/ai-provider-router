@@ -21,6 +21,10 @@ class UpstreamError(Exception):
         super().__init__(reason)
 
 
+def uses_chatgpt(account: Account) -> bool:
+    return account.kind == "oauth_subscription" and account.provider == "chatgpt"
+
+
 def resolve_served_model(account: Account, requested_model: str) -> str:
     """LiteLLM model id for the account. Custom base URLs speak raw OpenAI-compatible names."""
     if account.base_url_override:
@@ -148,6 +152,11 @@ async def open_stream(
     account: Account, api_key: str, payload: dict[str, Any], settings: Settings
 ) -> StreamHandle:
     """Start a streaming attempt. Raises UpstreamError before any chunk (failover trigger)."""
+    if uses_chatgpt(account):
+        from aiswap import chatgpt  # noqa: PLC0415
+
+        iterator = await chatgpt.open_stream(api_key, payload, settings)
+        return StreamHandle(account=account, served_model=resolve_served_model(account, ""), iterator=iterator)
     kwargs = _call_kwargs(account, api_key, payload, settings)
     kwargs["stream"] = True
     kwargs["stream_options"] = {"include_usage": True}
@@ -177,6 +186,8 @@ async def next_chunk(
     except TimeoutError as exc:
         phase = "first_byte" if handle.first_byte_at is None else "idle"
         raise UpstreamError(phase, {}) from exc
+    except UpstreamError:
+        raise
     except Exception as exc:  # noqa: BLE001 — mid-stream connection death → partial path
         raise _classify(exc) from exc
     if handle.first_byte_at is None:
@@ -211,12 +222,17 @@ async def complete_non_stream(
 
     Returns (response, usage) where usage carries `_latency_ms` and `estimated` bookkeeping keys.
     """
-    kwargs = _call_kwargs(account, api_key, payload, settings)
     started = time.monotonic()
-    try:
-        response = await litellm.acompletion(**kwargs)
-    except Exception as exc:  # noqa: BLE001 — classified below
-        raise _classify(exc) from exc
+    if uses_chatgpt(account):
+        from aiswap import chatgpt  # noqa: PLC0415
+
+        response = await chatgpt.complete(api_key, payload, settings)
+    else:
+        kwargs = _call_kwargs(account, api_key, payload, settings)
+        try:
+            response = await litellm.acompletion(**kwargs)
+        except Exception as exc:  # noqa: BLE001 — classified below
+            raise _classify(exc) from exc
     provider_usage = usage_from_response(response)
     if provider_usage is not None:
         usage = {**provider_usage, "estimated": False}

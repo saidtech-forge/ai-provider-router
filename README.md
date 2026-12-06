@@ -55,7 +55,7 @@ mock server (HTTP boundary only). CI mirrors this on GitHub Actions.
 
 ## Status
 
-Milestone 001 complete (see `specs/001-ai-provider-swap/`). Subscription logins
-(Claude Pro/Max, ChatGPT Plus, Gemini OAuth) are honestly gated behind a feasibility
-spike (v0.2) — they are never silently missing; status surfaces them as
-`unsupported (spike pending)`.
+Milestone 001 complete (see `specs/001-ai-provider-swap/`). Tool calls work in both protocols,
+streaming or not. A ChatGPT plan connects through OpenAI's own sign-in for open-source tools;
+Claude Pro/Max and Gemini plan logins are detected and explained but not routed, because those
+providers prohibit it (API keys work for both).
