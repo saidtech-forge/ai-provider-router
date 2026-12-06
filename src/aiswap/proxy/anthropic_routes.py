@@ -7,11 +7,20 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 
+from aiswap import engine
 from aiswap.proxy.context import guard, runner_for
 from aiswap.proxy.openai_routes import preflight
 from aiswap.proxy.translate import anthropic_request_to_payload
 
 router = APIRouter(prefix="/v1", dependencies=[Depends(guard)])
+
+
+@router.post("/messages/count_tokens")
+async def count_tokens(request: Request) -> dict[str, int]:
+    """Local estimate for clients (Claude Code) that size their context before sending."""
+    body = await request.json()
+    payload = anthropic_request_to_payload({**body, "max_tokens": 1})
+    return {"input_tokens": engine.estimate_tokens_in(payload["messages"])}
 
 
 @router.post("/messages")

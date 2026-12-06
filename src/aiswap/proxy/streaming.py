@@ -215,10 +215,8 @@ class ChainRunner:
                             for line in adapter.first_events():
                                 yield line
                             sent_first = True
-                        text = adapter.extract_delta_text(chunk)
-                        if text:
-                            for line in adapter.delta_events(text):
-                                yield line
+                        for line in adapter.feed(chunk):
+                            yield line
                         chunk_usage = getattr(chunk, "usage", None)
                         if chunk_usage is not None and int(getattr(chunk_usage, "total_tokens", 0) or 0):
                             usage = engine.usage_from_response(chunk)

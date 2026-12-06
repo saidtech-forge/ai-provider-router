@@ -34,6 +34,52 @@ def _chunk(model: str, delta: dict, finish: str | None = None, usage: dict | Non
     return f"data: {json.dumps(body)}\n\n"
 
 
+_CALL = {"index": 0, "id": "call_1", "type": "function"}
+
+
+def _tool_response(model: str, body: dict[str, Any]) -> Any:
+    """Text, then one tool call whose arguments arrive in pieces; finishes with tool_calls."""
+    if not body.get("stream"):
+        return JSONResponse(
+            {
+                "id": "chatcmpl-tool",
+                "object": "chat.completion",
+                "model": model,
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": "checking ",
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {"name": "get_weather", "arguments": '{"city": "Cairo"}'},
+                                }
+                            ],
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 7, "total_tokens": 12},
+            }
+        )
+
+    async def gen() -> Any:
+        yield _chunk(model, {"role": "assistant", "content": ""})
+        yield _chunk(model, {"content": "checking "})
+        first = {**_CALL, "function": {"name": "get_weather", "arguments": ""}}
+        yield _chunk(model, {"tool_calls": [first]})
+        yield _chunk(model, {"tool_calls": [{"index": 0, "function": {"arguments": '{"city": '}}]})
+        yield _chunk(model, {"tool_calls": [{"index": 0, "function": {"arguments": '"Cairo"}'}}]})
+        yield _chunk(model, {}, finish="tool_calls")
+        yield _chunk(model, {}, usage={"prompt_tokens": 9, "completion_tokens": 4, "total_tokens": 13})
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(gen(), media_type="text/event-stream")
+
+
 def build_mock_app(models: list[Any] | None = None) -> FastAPI:
     app = FastAPI()
     listed = [
@@ -69,6 +115,24 @@ def build_mock_app(models: list[Any] | None = None) -> FastAPI:
                     }
                 },
                 status_code=404,
+            )
+        if model == "mock-tool":
+            return _tool_response(model, body)
+        if model == "mock-echo":
+            return JSONResponse(
+                {
+                    "id": "chatcmpl-echo",
+                    "object": "chat.completion",
+                    "model": model,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": json.dumps(body)},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                }
             )
         if body.get("stream"):
 

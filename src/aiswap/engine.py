@@ -30,6 +30,22 @@ def resolve_served_model(account: Account, requested_model: str) -> str:
     return f"{account.provider}/{requested_model}"
 
 
+FORWARDED_PARAMS = (
+    "temperature",
+    "top_p",
+    "max_tokens",
+    "max_completion_tokens",
+    "tools",
+    "tool_choice",
+    "parallel_tool_calls",
+    "response_format",
+    "stop",
+    "seed",
+    "presence_penalty",
+    "frequency_penalty",
+)
+
+
 def _call_kwargs(account: Account, api_key: str, payload: dict[str, Any], settings: Settings) -> dict[str, Any]:
     model = resolve_served_model(account, str(payload.get("model", "")))
     messages = payload.get("messages", [])
@@ -43,9 +59,10 @@ def _call_kwargs(account: Account, api_key: str, payload: dict[str, Any], settin
     if account.base_url_override:
         kwargs["api_base"] = account.base_url_override
         kwargs["custom_llm_provider"] = "openai"
-    for key in ("temperature", "top_p", "max_tokens", "tools", "tool_choice", "stop"):
+    for key in FORWARDED_PARAMS:
         if key in payload and payload[key] is not None:
             kwargs[key] = payload[key]
+    kwargs["drop_params"] = True  # a parameter a provider lacks is dropped, not turned into an error
     return kwargs
 
 
