@@ -74,7 +74,7 @@ export const en = {
 
   'common.min': 'min',
   'cooldown.until': 'until',
-  'cooldown.quota': 'out of balance — retries by itself',
+  'cooldown.quota': 'balance or plan limit used up — returns by itself',
   'cooldown.rate_limit': 'rate limited — returns soon',
   'cooldown.timeout': 'timed out — returns soon',
   'cooldown.server_error': 'provider error — returns soon',
@@ -312,7 +312,7 @@ export const ar: Record<MsgKey, string> = {
 
   'common.min': 'د',
   'cooldown.until': 'حتى',
-  'cooldown.quota': 'الرصيد منتهٍ — يعيد المحاولة تلقائيًا',
+  'cooldown.quota': 'نفد الرصيد أو حد الباقة — يعود تلقائيًا',
   'cooldown.rate_limit': 'تجاوز الحد — يعود قريبًا',
   'cooldown.timeout': 'انتهت المهلة — يعود قريبًا',
   'cooldown.server_error': 'خطأ من المزوّد — يعود قريبًا',

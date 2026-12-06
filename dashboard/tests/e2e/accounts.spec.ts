@@ -146,10 +146,10 @@ test.describe('rest periods', () => {
   })
 })
 
-test('an account out of balance says so, shows the wait and offers retry now', async ({ page }) => {
+test('an account that used up its limit says so, shows the wait and offers retry now', async ({ page }) => {
   await page.goto('/')
   await page.getByTestId('nav-accounts').click()
-  await expect(page.getByTestId('resting-acct-02')).toContainText('out of balance')
+  await expect(page.getByTestId('resting-acct-02')).toContainText('plan limit used up')
   await expect(page.getByTestId('retry-acct-02')).toBeVisible()
   await expect(page.getByTestId('retry-acct-01')).toHaveCount(0)
 })

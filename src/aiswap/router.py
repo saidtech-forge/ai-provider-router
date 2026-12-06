@@ -214,8 +214,8 @@ async def record_failure(
     await notify(
         session,
         "system",
-        f"{account.label}: out of balance",
-        f"The provider says this account has no balance or quota left. It rests {_human(duration)} "
+        f"{account.label}: limit reached",
+        f"The provider says this account used up its balance or plan limit. It rests {_human(duration)} "
         f"(until about {_until(duration)}), then the next request tries it again. It returns by itself.",
     )
     return duration

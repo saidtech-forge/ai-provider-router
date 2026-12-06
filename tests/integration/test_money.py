@@ -54,7 +54,7 @@ async def test_account_without_balance_rests_then_comes_back(app_client, session
         assert cooldown.reason == "quota"
         assert cooldown.duration_s >= cooldown_mod.BILLING_COOLDOWN_S
         titles = (await fresh.execute(select(Notification.title))).scalars().all()
-        assert "acc-broke: out of balance" in titles
+        assert "acc-broke: limit reached" in titles
     accounts = {a["label"]: a for a in (await client.get("/api/accounts")).json()}
     assert accounts["acc-broke"]["state"] == "cooling"
     assert accounts["acc-broke"]["cooldown_reason"] == "quota"

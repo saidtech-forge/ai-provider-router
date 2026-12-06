@@ -4,7 +4,7 @@ Auth: `Authorization: Bearer <proxy token>` (required, FR-018). Bind loopback on
 
 ## POST /v1/chat/completions
 
-Request: OpenAI Chat Completion shape (model, messages, stream?, stream_options?, tools?, …) — forwarded semantically unchanged to the serving provider via the engine.
+Request: OpenAI Chat Completion shape (model, messages, stream?, stream_options?, tools?, tool_choice?, parallel_tool_calls?, response_format?, max_tokens / max_completion_tokens?, temperature?, top_p?, stop?, seed?, penalties?) — forwarded semantically unchanged to the serving provider via the engine; a field the provider lacks is dropped rather than failing the request. Streams forward text, reasoning and tool-call deltas as they arrive, with the upstream `finish_reason` (`stop` / `tool_calls` / `length`).
 
 Response (non-stream): OpenAI Chat Completion object. `model` field echoes the client's requested name; `usage` always present (provider-reported or estimated → gateway appends `"aiswap_estimated": true` extension field).
 
