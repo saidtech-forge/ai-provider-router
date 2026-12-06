@@ -76,13 +76,30 @@ aiswap accounts list
     - Claude Code itself keeps using your plan directly; it does not need the gateway.
   - **Gemini (Google account) is not routed.** Google's terms call using Gemini CLI sign-in from
     other software a violation that can suspend the account. Add a Gemini **API key** instead.
+- **Local servers (free):** pick **ollama** or **lmstudio** in the add dialog. The address is
+  filled in (`http://localhost:11434/v1`, `http://localhost:1234/v1`) and no key is needed. Models
+  you pull locally cost nothing; Ollama `:cloud` models are billed by Ollama and need credit on
+  your Ollama account. Cloud models Ollama has retired are hidden automatically.
+- **Free API tiers** (checked 2026-12-06; one account per provider, never extra accounts to get
+  around limits, which these providers forbid): **Google AI Studio** (Gemini free tier; prompts may
+  be used by Google and reviewed by people), **Groq** (about 1,000 requests/day per model),
+  **OpenRouter** `:free` models (50/day, 1,000/day after one $10 credit purchase), **Cloudflare
+  Workers AI** (10,000 Neurons/day; use **custom** with your account URL), **Z.AI** free
+  `glm-4.7-flash`, **SambaNova** (20 requests/day, evaluation only). Pick them in the add dialog;
+  the base URL is filled in.
 
 ## 4. Models — automatic routing
 
 You never define routes. A tool just asks for a model by name; the gateway sends the request
-to **every account whose catalogue lists that model**, tried in the order the accounts were
-added. If one account is rate-limited, out of quota or down, it moves to the next on its own
-and you get a notification:
+to **every account whose catalogue lists that model**, cheapest to use first:
+
+1. **Free and flat-rate accounts**: plan logins (Claude Max) and servers on this PC (Ollama,
+   LM Studio).
+2. **Pay-per-token accounts**, cheapest price for that model first.
+3. Accounts whose price for that model is unknown.
+
+If one account is rate-limited, out of quota or down, it moves to the next on its own and you
+get a notification:
 
 ```
 swap  glm-5.3: zhipu-main → zhipu-backup (rate_limit)
@@ -208,6 +225,12 @@ A refresh at startup and a daily job pull each account's model list into your lo
 (Anthropic, OpenAI and OpenAI-compatible endpoints such as Z.AI or OpenRouter). Models are
 routable the moment an account lists them; a model stays flagged **new** until you pin it.
 `aiswap refresh` forces a refresh now.
+
+The **Models** page sorts by name, accounts, price in, price out and context (click a column),
+filters by capability, and shows for each model whether it **thinks** (reasoning), its
+capabilities (tools, images, PDF, JSON output, web search) and what it is **best for**. All of it
+comes from the providers' own model lists (Ollama's `/api/show` for Ollama), with LiteLLM's model
+table filling gaps; a model nobody describes shows `—` rather than a guess.
 
 ## 9. Languages
 
