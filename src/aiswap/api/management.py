@@ -318,28 +318,36 @@ async def list_pools(request: Request) -> list[dict[str, Any]]:
 
 @router.put("/pools/{group}")
 async def set_pool(request: Request, group: str, body: PoolSet) -> dict[str, Any]:
+    import asyncio as _asyncio
+
+    from sqlalchemy.exc import IntegrityError
+
     state = _state(request)
-    async with state.session_factory() as session:
-        old = (
-            await session.execute(select(PoolEntry).where(PoolEntry.group_name == group))
-        ).scalars().all()
-        for entry in old:
-            await session.delete(entry)
-        seen_positions: dict[int, int] = {}
-        for item in body.entries:
-            position = int(item.get("position", len(seen_positions) + 1))
-            seen_positions[position] = seen_positions.get(position, 0) + 1
-            session.add(
-                PoolEntry(
-                    group_name=group,
-                    position=position,
-                    account_id=int(item["account_id"]),
-                    preferred=bool(item.get("preferred", position == 1)),
-                )
-            )
-        await audit(session, "dashboard", "pools.set", f"pool:{group}", json.dumps(body.entries))
-        await session.commit()
-    return {"group": group, "entries": len(body.entries)}
+    last_error: Exception | None = None
+    for attempt in range(6):
+        try:
+            async with state.session_factory() as session:
+                old = (
+                    await session.execute(select(PoolEntry).where(PoolEntry.group_name == group))
+                ).scalars().all()
+                for entry in old:
+                    await session.delete(entry)
+                for item in body.entries:
+                    session.add(
+                        PoolEntry(
+                            group_name=group,
+                            position=int(item.get("position", 1)),
+                            account_id=int(item["account_id"]),
+                            preferred=bool(item.get("preferred", int(item.get("position", 1)) == 1)),
+                        )
+                    )
+                await audit(session, "dashboard", "pools.set", f"pool:{group}", json.dumps(body.entries))
+                await session.commit()
+            return {"group": group, "entries": len(body.entries)}
+        except IntegrityError as exc:
+            last_error = exc
+            await _asyncio.sleep(0.05 * (attempt + 1))
+    return JSONResponse({"detail": f"pool write conflict: {last_error}"}, status_code=409)
 
 
 @router.delete("/pools/{group}")

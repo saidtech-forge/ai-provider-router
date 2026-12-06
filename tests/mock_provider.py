@@ -90,6 +90,7 @@ def build_mock_app() -> FastAPI:
         )
 
     @app.get("/v1/models")
+    @app.get("/models")
     async def models() -> dict[str, Any]:
         return {"object": "list", "data": [{"id": "mock-ok", "object": "model"}]}
 

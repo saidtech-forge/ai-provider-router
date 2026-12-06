@@ -27,6 +27,7 @@ async def preflight(request: Request, payload: dict[str, Any], errors: ProtocolE
         except pool_router.NoPoolError:
             return errors.no_pool(model)
         account = await pool_router.pick_account(session, entries, set(), state.settings)
+        await session.commit()  # cap-breach demotions/disable from pick_account persist
         if account is None:
             return errors.all_cooling(state.settings.cooldown_default_s)
     return None

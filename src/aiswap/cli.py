@@ -1,0 +1,539 @@
+"""aiswap CLI (contracts/cli.md)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+import typer
+from rich.console import Console
+from rich.prompt import Prompt
+from sqlalchemy import select
+
+from aiswap import db as aiswap_db
+from aiswap import secrets
+from aiswap.config import Settings, set_setting
+from aiswap.models import Account, Notification, PoolEntry
+from aiswap.proxy.app import create_app
+from aiswap.proxy.context import AppState, generate_token, hash_token
+
+app = typer.Typer(help="aiswap — local AI provider swap gateway", no_args_is_help=True)
+console = Console()
+LOCALE = {"en": "en", "ar": "ar"}
+
+
+def _sessionmaker():
+    return aiswap_db.get_sessionmaker()
+
+
+async def _load_settings() -> Settings:
+    sm = _sessionmaker()
+    async with sm() as session:
+        return await Settings.load(session)
+
+
+async def _ensure_token() -> str:
+    sm = _sessionmaker()
+    async with sm() as session:
+        settings = await Settings.load(session)
+        if settings.proxy_token_hash:
+            await session.close()
+            return ""
+        token = generate_token()
+        await set_setting(session, "proxy_token_hash", hash_token(token))
+        await session.commit()
+        await session.close()
+        console.print(f"[green]generated proxy token (store it now):[/green] {token}")
+        return token
+
+
+@app.command()
+def init() -> None:
+    """First-run wizard: locale, token, first account, first pool."""
+    locale = Prompt.ask("Language / اللغة", choices=["en", "ar"], default="en")
+
+    async def _init() -> None:
+        await aiswap_db.init_db(aiswap_db.get_engine())
+        sm = _sessionmaker()
+        async with sm() as session:
+            await set_setting(session, "locale", locale)
+            settings = await Settings.load(session)
+            if not settings.proxy_token_hash:
+                token = generate_token()
+                await set_setting(session, "proxy_token_hash", hash_token(token))
+                await session.commit()
+                console.print(f"[green]Proxy token (save it):[/green] {token}")
+            label = Prompt.ask("Account label (e.g. openai-main)")
+            provider = Prompt.ask("Provider (openai/anthropic/gemini/openrouter/...)", default="openai")
+            api_key = Prompt.ask("API key", password=True)
+            base_url = Prompt.ask("Base URL override (empty for provider default)", default="")
+            account = Account(provider=provider, label=label, kind="api_key", state="unverified")
+            if base_url:
+                account.base_url_override = base_url
+            session.add(account)
+            await session.flush()
+            account.secret_refs = secrets.refs_for(account.id, ["api_key"])
+            secrets.set_secret(account.id, "api_key", api_key)
+            session.add(account)
+            model = Prompt.ask("Model/group to route (e.g. gpt-5.1)")
+            session.add(PoolEntry(group_name=model, position=1, account_id=account.id, preferred=True))
+            await session.commit()
+        console.print("[green]Done.[/green] Point tools at http://127.0.0.1:8787/v1")
+        console.print("Run `aiswap clients` for copy-paste snippets.")
+
+    asyncio.run(_init())
+
+
+@app.command()
+def serve(
+    port: int | None = typer.Option(None, help="override port"),
+    no_jobs: bool = typer.Option(False, help="disable background jobs"),
+) -> None:
+    """Run the gateway (foreground)."""
+
+    async def _prepare() -> tuple:
+        await aiswap_db.init_db(aiswap_db.get_engine())
+        await _ensure_token()
+        settings = await _load_settings()
+        return _sessionmaker(), settings
+
+    session_factory, settings = asyncio.run(_prepare())
+    effective_port = port or settings.port
+    state = AppState(session_factory, settings, static_dir=Path(__file__).parent / "static")
+    application = create_app(state)
+
+    if no_jobs:
+        pass  # noqa: PLC0415
+    else:
+
+        from starlette.concurrency import run_until_first_complete  # noqa: PLC0415,F401
+
+    import uvicorn  # noqa: PLC0415
+
+    console.print(f"[green]aiswap serving on http://127.0.0.1:{effective_port}[/green]")
+    uvicorn.run(application, host="127.0.0.1", port=effective_port, log_level="warning")
+
+
+@app.command()
+def tray() -> None:
+    """Tray icon + embedded gateway (Windows)."""
+    try:
+        from aiswap.tray import run_tray  # noqa: PLC0415
+    except ImportError:
+        console.print("[red]tray requires pystray + pillow (installed on Windows builds)[/red]")
+        raise typer.Exit(2) from None
+    run_tray()
+
+
+accounts_app = typer.Typer(help="manage provider accounts", no_args_is_help=True)
+app.add_typer(accounts_app, name="accounts")
+
+
+@accounts_app.command("add")
+def accounts_add(
+    provider: str = typer.Option(..., prompt=True),
+    label: str = typer.Option(..., prompt=True),
+    api_key: str = typer.Option(..., prompt=True, hide_input=True),
+    base_url: str = typer.Option("", help="base URL override for OpenAI-compatible endpoints"),
+) -> None:
+    async def _add() -> int:
+        sm = _sessionmaker()
+        async with sm() as session:
+            exists = (await session.execute(select(Account).where(Account.label == label))).scalars().first()
+            if exists is not None:
+                console.print(f"[red]label '{label}' already exists[/red]")
+                return 1
+            account = Account(provider=provider, label=label, kind="api_key", state="unverified")
+            if base_url:
+                account.base_url_override = base_url
+            session.add(account)
+            await session.flush()
+            account.secret_refs = secrets.refs_for(account.id, ["api_key"])
+            secrets.set_secret(account.id, "api_key", api_key)
+            session.add(account)
+            await session.commit()
+            console.print(f"[green]added account #{account.id} '{label}'[/green]")
+            return 0
+
+    raise typer.Exit(asyncio.run(_add()))
+
+
+@accounts_app.command("list")
+def accounts_list(as_json: bool = typer.Option(False, "--json")) -> None:
+    async def _list() -> list[dict]:
+        sm = _sessionmaker()
+        async with sm() as session:
+            accounts = (await session.execute(select(Account).order_by(Account.id))).scalars().all()
+            return [
+                {"id": a.id, "provider": a.provider, "label": a.label, "kind": a.kind, "state": a.state}
+                for a in accounts
+            ]
+
+    rows = asyncio.run(_list())
+    if as_json:
+        console.print_json(json.dumps(rows))
+    else:
+        for row in rows:
+            console.print(f"#{row['id']} {row['label']} [{row['provider']}] {row['kind']} → {row['state']}")
+
+
+@accounts_app.command("remove")
+def accounts_remove(account_id: int, confirm: bool = typer.Option(True)) -> None:
+    async def _remove() -> None:
+        sm = _sessionmaker()
+        async with sm() as session:
+            account = await session.get(Account, account_id)
+            if account is None:
+                console.print("[red]not found[/red]")
+                return
+            secrets.delete_account_secrets(account.secret_refs)
+            entries = (
+                await session.execute(select(PoolEntry).where(PoolEntry.account_id == account_id))
+            ).scalars().all()
+            for entry in entries:
+                await session.delete(entry)
+            await session.delete(account)
+            await session.commit()
+            console.print(f"[green]removed '{account.label}' and its pool entries[/green]")
+
+    asyncio.run(_remove())
+
+
+@accounts_app.command("enable")
+def accounts_enable(account_id: int, disable: bool = typer.Option(False, "--disable")) -> None:
+    async def _toggle() -> None:
+        sm = _sessionmaker()
+        async with sm() as session:
+            account = await session.get(Account, account_id)
+            if account is None:
+                console.print("[red]not found[/red]")
+                return
+            if disable:
+                account.state = "disabled"
+                account.disabled_reason = "disabled by owner"
+            else:
+                account.state = "active"
+                account.disabled_reason = None
+            await session.commit()
+            console.print(f"[green]{account.label} → {account.state}[/green]")
+
+    asyncio.run(_toggle())
+
+
+pools_app = typer.Typer(help="model pools / sequences", no_args_is_help=True)
+app.add_typer(pools_app, name="pools")
+
+
+@pools_app.command("set")
+def pools_set(
+    group: str,
+    order: str = typer.Option(..., help="comma-separated account labels in priority order"),
+) -> None:
+    labels = [x.strip() for x in order.split(",") if x.strip()]
+
+    async def _set() -> None:
+        sm = _sessionmaker()
+        async with sm() as session:
+            accounts = (await session.execute(select(Account))).scalars().all()
+            by_label = {a.label: a for a in accounts}
+            missing = [x for x in labels if x not in by_label]
+            if missing:
+                console.print(f"[red]unknown accounts: {missing}[/red]")
+                raise SystemExit(1)
+            old = (await session.execute(select(PoolEntry).where(PoolEntry.group_name == group))).scalars().all()
+            for entry in old:
+                await session.delete(entry)
+            for position, label in enumerate(labels, start=1):
+                session.add(
+                    PoolEntry(
+                        group_name=group,
+                        position=position,
+                        account_id=by_label[label].id,
+                        preferred=position == 1,
+                    )
+                )
+            await session.commit()
+            console.print(f"[green]pool '{group}' = {' → '.join(labels)}[/green]")
+
+    asyncio.run(_set())
+
+
+@pools_app.command("list")
+def pools_list() -> None:
+    async def _list() -> None:
+        sm = _sessionmaker()
+        async with sm() as session:
+            entries = (
+                await session.execute(select(PoolEntry).order_by(PoolEntry.group_name, PoolEntry.position))
+            ).scalars().all()
+            accounts = {a.id: a.label for a in (await session.execute(select(Account))).scalars().all()}
+            groups: dict[str, list[str]] = {}
+            for entry in entries:
+                groups.setdefault(entry.group_name, []).append(accounts.get(entry.account_id, "?"))
+            for group, labels in groups.items():
+                console.print(f"{group}: {' → '.join(labels)}")
+
+    asyncio.run(_list())
+
+
+@pools_app.command("remove")
+def pools_remove(group: str) -> None:
+    async def _remove() -> None:
+        sm = _sessionmaker()
+        async with sm() as session:
+            old = (await session.execute(select(PoolEntry).where(PoolEntry.group_name == group))).scalars().all()
+            for entry in old:
+                await session.delete(entry)
+            await session.commit()
+        console.print(f"[green]removed pool '{group}'[/green]")
+
+    asyncio.run(_remove())
+
+
+usage_app = typer.Typer(help="usage and spend", no_args_is_help=True)
+app.add_typer(usage_app, name="usage")
+
+
+@usage_app.command("show")
+def usage_show(
+    month: bool = typer.Option(True, "--month/--day"), as_json: bool = typer.Option(False, "--json")
+) -> None:
+    async def _show() -> dict:
+        sm = _sessionmaker()
+        async with sm() as session:
+            events = (
+                await session.execute(
+                    select(Notification).limit(5).order_by(Notification.id.desc())
+                )
+            ).scalars().all()
+            from sqlalchemy import func  # noqa: PLC0415
+
+            row = await session.execute(
+                select(
+                    func.count().label("requests"),
+                    func.coalesce(func.sum(Notification.id), 0),
+                )
+            )
+            del row
+            from aiswap.models import UsageEvent as UE  # noqa: PLC0415
+
+            agg = await session.execute(
+                select(
+                    func.count().label("n"),
+                    func.coalesce(func.sum(UE.tokens_in), 0),
+                    func.coalesce(func.sum(UE.tokens_out), 0),
+                    func.coalesce(func.sum(UE.cost_micros), 0),
+                )
+            )
+            r = agg.one()
+            swaps = [
+                {"ts": n.ts, "title": n.title, "detail": n.detail}
+                for n in events
+                if n.kind == "swap"
+            ]
+            return {
+                "requests": r[0],
+                "tokens_in": r[1],
+                "tokens_out": r[2],
+                "cost_micros": r[3],
+                "cost_usd": r[3] / 1_000_000,
+                "recent_swaps": swaps,
+            }
+
+    data = asyncio.run(_show())
+    if as_json:
+        console.print_json(json.dumps(data))
+    else:
+        console.print(
+            f"requests: {data['requests']}  tokens: {data['tokens_in']}/{data['tokens_out']}  "
+            f"est. cost: ${data['cost_usd']:.4f}"
+        )
+        for swap in data["recent_swaps"]:
+            console.print(f"  swap {swap['ts'][:16]} {swap['title']} ({swap['detail']})")
+
+
+@app.command()
+def doctor() -> None:
+    """One-screen diagnostics."""
+
+    async def _doctor() -> int:
+        import httpx  # noqa: PLC0415
+
+        failures = 0
+        sm = _sessionmaker()
+        async with sm() as session:
+            try:
+                (await session.execute(select(func_count()))).scalar_one()
+                console.print("[green]database: ok[/green]")
+            except Exception as exc:  # noqa: BLE001
+                failures += 1
+                console.print(f"[red]database: {exc}[/red]")
+            try:
+                secrets.get_secret("account:0:api_key")
+                console.print("[green]keyring: ok[/green]")
+            except Exception as exc:  # noqa: BLE001
+                failures += 1
+                console.print(f"[red]keyring: {exc}[/red]")
+            accounts = (await session.execute(select(Account))).scalars().all()
+            for account in accounts:
+                if not account.base_url_override:
+                    console.print(f"[yellow]account {account.label}: provider-native check pending[/yellow]")
+                    continue
+                from json import loads  # noqa: PLC0415
+
+                key_ref = loads(account.secret_refs).get("api_key")
+                key = secrets.get_secret(key_ref) if key_ref else None
+                try:
+                    async with httpx.AsyncClient(timeout=8) as client:
+                        response = await client.get(
+                            f"{account.base_url_override.rstrip('/')}/models",
+                            headers={"Authorization": f"Bearer {key}"} if key else {},
+                        )
+                    ok = response.status_code < 500
+                    failures += 0 if ok else 1
+                    color = "green" if ok else "red"
+                    console.print(f"[{color}]account {account.label}: HTTP {response.status_code}[/{color}]")
+                except Exception as exc:  # noqa: BLE001
+                    failures += 1
+                    console.print(f"[red]account {account.label}: {exc}[/red]")
+        return failures
+
+    def func_count():
+        from sqlalchemy import func  # noqa: PLC0415
+
+        from aiswap.models import Account  # noqa: PLC0415
+
+        return select(func.count()).select_from(Account)
+
+    failures = asyncio.run(_doctor())
+    raise typer.Exit(2 if failures else 0)
+
+
+@app.command()
+def clients() -> None:
+    """Print ready-to-paste configs for client tools + honest limitations."""
+
+    try:
+        settings = asyncio.run(_load_settings())
+        del settings
+        base = "http://127.0.0.1:8787"
+        console.print("[bold]Point these tools at the gateway[/bold]")
+        opencode_cfg = (
+            '{"provider": {"aiswap": {"npm": "@ai-sdk/openai-compatible", "options": '
+            f'{{"baseURL": "{base}/v1", "apiKey": "<proxy token>"}}}}}}'
+        )
+        snippets = [
+            ("opencode", opencode_cfg),
+            ("claude-code", f"set ANTHROPIC_BASE_URL={base}\nset ANTHROPIC_AUTH_TOKEN=<proxy token>"),
+            (
+                "vscode-extensions (Cline/Roo/Continue)",
+                f"Base URL: {base}/v1 - API Key: <proxy token> - Provider: OpenAI Compatible",
+            ),
+            ("generic-openai", f"OPENAI_BASE_URL={base}/v1  OPENAI_API_KEY=<proxy token>"),
+        ]
+        for tool, snippet in snippets:
+            console.print(f"\n[bold cyan]{tool}[/bold cyan]\n{snippet}")
+        console.print("\n[bold]Limitations[/bold]")
+        for line in [
+            "ChatGPT desktop chat: not supported (endpoint hard-wired)",
+            "Claude Desktop chat: partial (chat model not swappable; MCP later)",
+            "Multica: native via its agents (they point at the gateway)",
+        ]:
+            console.print(f"  - {line}")
+    except Exception as exc:  # noqa: BLE001
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(2) from exc
+
+
+@app.command()
+def refresh() -> None:
+    """Refresh the model catalog now."""
+    from aiswap.catalog import refresh_all  # noqa: PLC0415
+
+    async def _refresh() -> None:
+        sm = _sessionmaker()
+        async with sm() as session:
+            results = await refresh_all(session)
+            await session.commit()
+            for result in results:
+                color = "green" if result["result"] == "ok" else "red"
+                console.print(f"[{color}]{result['provider']}: {result['result']} {result.get('detail', '')}[/{color}]")
+
+    asyncio.run(_refresh())
+
+
+service_app = typer.Typer(help="autostart management", no_args_is_help=True)
+app.add_typer(service_app, name="service")
+
+
+@service_app.command("install")
+def service_install() -> None:
+    from aiswap.service.servicectl import install  # noqa: PLC0415
+
+    console.print(install())
+
+
+@service_app.command("uninstall")
+def service_uninstall(purge_keys: bool = typer.Option(False, "--purge-keys")) -> None:
+    from aiswap.service.servicectl import uninstall  # noqa: PLC0415
+
+    console.print(uninstall(purge_keys))
+
+
+@app.command()
+def update_check() -> None:
+    """Check for a newer aiswap release on PyPI (honest stub: reports only)."""
+    import httpx  # noqa: PLC0415
+
+    try:
+        response = httpx.get("https://pypi.org/pypi/aiswap/json", timeout=10)
+        if response.status_code == 200:
+            latest = response.json()["info"]["version"]
+            console.print(f"latest published: {latest} (local: 0.1.0)")
+        else:
+            console.print("not published yet — update via git pull + uv sync")
+    except Exception:  # noqa: BLE001
+        console.print("not published yet — update via git pull + uv sync")
+
+
+@app.command()
+def export(path: Path = typer.Argument(None)) -> None:  # noqa: B008
+    """Export all non-secret config as JSON."""
+    target = path or Path("aiswap-export.json")
+
+    async def _export() -> dict:
+        sm = _sessionmaker()
+        async with sm() as session:
+            accounts = (await session.execute(select(Account))).scalars().all()
+            pools = (await session.execute(select(PoolEntry))).scalars().all()
+            by_id = {a.id: a.label for a in accounts}
+            return {
+                "accounts": [
+                    {"provider": a.provider, "label": a.label, "kind": a.kind, "state": a.state,
+                     "base_url_override": a.base_url_override, "tos_ack": a.tos_ack}
+                    for a in accounts
+                ],
+                "pools": [
+                    {
+                        "group_name": p.group_name,
+                        "position": p.position,
+                        "account_label": by_id.get(p.account_id),
+                        "preferred": p.preferred,
+                    }
+                    for p in pools
+                ],
+                "note": "secrets excluded by design",
+            }
+
+    data = asyncio.run(_export())
+    target.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    console.print(f"[green]exported to {target}[/green]")
+
+
+def main() -> None:
+    app()
+
+
+if __name__ == "__main__":
+    main()

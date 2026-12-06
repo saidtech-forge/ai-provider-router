@@ -89,10 +89,10 @@ async def test_stall_stream_terminates_with_protocol_error(engine, mock_server):
 async def test_no_eligible_account_429_before_stream(app_client, session: AsyncSession, mock_server):
     client, _sm = app_client
     account = await seed_account(session, mock_server, "acc-limited", "key-ratelimit", 1, group="mock-ok")
+    import time
+
     from aiswap import router as pool_router
     from aiswap.models import Cooldown
-
-    import time
 
     session.add(Cooldown(account_id=account.id, duration_s=60, started_mono=time.monotonic(), reason="seed"))
     account.state = "cooling"

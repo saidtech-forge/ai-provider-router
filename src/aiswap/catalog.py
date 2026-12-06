@@ -33,7 +33,7 @@ async def upsert_entry(
         entry.last_seen = iso_now()
         session.add(entry)
         await session.flush()
-        return entry.status
+        return "known"
     session.add(
         CatalogEntry(
             provider=provider,
