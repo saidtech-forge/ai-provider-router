@@ -40,6 +40,18 @@ emit({"type": "system", "subtype": "init", "model": model})
 if model == "fake-silent":
     sys.stderr.write("Claude AI usage limit reached\n")
     sys.exit(1)
+if model == "fake-weekly":
+    emit({"type": "assistant", "error": "rate_limit", "api_error_status": 429})
+    emit(
+        {
+            "type": "result",
+            "subtype": "success",
+            "is_error": True,
+            "result": "You've hit your weekly limit · resets Dec 9, 3am (Asia/Riyadh)",
+            "api_error_status": 429,
+        }
+    )
+    sys.exit(1)
 if model == "fake-limit":
     emit(
         {"type": "result", "subtype": "success", "is_error": True, "result": "Claude AI usage limit reached|1767000000"}

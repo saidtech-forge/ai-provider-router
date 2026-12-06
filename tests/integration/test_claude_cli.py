@@ -160,7 +160,7 @@ async def test_tool_requests_go_to_an_api_key_account(app_client, fake_cli, sess
         assert await fresh.get(Cooldown, created["id"]) is None  # a tool request says nothing about the plan
 
 
-@pytest.mark.parametrize("model", ["fake-limit", "fake-silent"])
+@pytest.mark.parametrize("model", ["fake-limit", "fake-silent", "fake-weekly"])
 async def test_plan_usage_limit_rests_the_account(app_client, fake_cli, model):
     client, sm = app_client
     created = (await _connect(client)).json()

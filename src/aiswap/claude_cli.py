@@ -30,7 +30,15 @@ from aiswap.models import Account
 PROVIDER = "claude-cli"
 MAX_PARALLEL = 2
 ALIASES = ("opus", "sonnet", "haiku")
-QUOTA_MARKERS = ("usage limit", "rate limit", "limit reached", "credit balance", "quota")
+QUOTA_MARKERS = (
+    "usage limit",
+    "rate limit",
+    "limit reached",
+    "weekly limit",
+    "hit your",
+    "credit balance",
+    "quota",
+)
 AUTH_MARKERS = ("not logged in", "please run /login", "invalid api key", "authentication", "oauth token")
 
 _semaphores: dict[int, asyncio.Semaphore] = {}
@@ -200,6 +208,8 @@ async def stream_chunks(account: Account, payload: dict[str, Any], settings: Set
                             yield _chunk({"content": text})
                     elif kind == "result":
                         if event.get("is_error") or event.get("subtype") not in (None, "success"):
+                            if event.get("api_error_status") == 429:  # plan limit (5-hour or weekly)
+                                raise UpstreamError("quota")
                             raise _classify(str(event.get("result") or event.get("subtype") or ""))
                         finished = True
                         yield _chunk({}, "stop")
