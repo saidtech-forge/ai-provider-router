@@ -1,4 +1,5 @@
-"""Shared fixtures: real SQLite tmp DB, real OS keyring under the test service prefix."""
+"""Shared fixtures: real SQLite tmp DB, real OS keyring under the test service prefix,
+mock provider server, gateway app client."""
 
 from __future__ import annotations
 
@@ -8,10 +9,19 @@ os.environ.setdefault("AISWAP_KEYRING_SERVICE", "aiswap-test")
 
 from collections.abc import AsyncIterator  # noqa: E402
 
+import httpx  # noqa: E402
 import pytest  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: E402
+from tests.mock_provider import MockProvider  # noqa: E402
 
 from aiswap import db as aiswap_db  # noqa: E402
+from aiswap import secrets  # noqa: E402
+from aiswap.config import Settings  # noqa: E402
+from aiswap.models import Account, PoolEntry  # noqa: E402
+from aiswap.proxy.app import create_app  # noqa: E402
+from aiswap.proxy.context import AppState, hash_token  # noqa: E402
+
+TOKEN = "test-proxy-token"  # noqa: S105
 
 
 @pytest.fixture()
@@ -28,3 +38,73 @@ async def session(engine) -> AsyncIterator[AsyncSession]:
     async with sm() as s:
         yield s
         await s.rollback()
+
+
+@pytest.fixture()
+def mock_server():
+    provider = MockProvider()
+    url = provider.start()
+    if not url:
+        provider.stop()
+        msg = "mock provider failed to start"
+        raise RuntimeError(msg)
+    yield provider
+    provider.stop()
+
+
+@pytest.fixture()
+def test_settings() -> Settings:
+    return Settings(
+        cooldown_default_s=1,
+        timeout_connect_s=2,
+        timeout_first_byte_s=1,
+        timeout_idle_s=1,
+        chain_depth=3,
+        proxy_token_hash=hash_token(TOKEN),
+    )
+
+
+@pytest.fixture()
+async def app_client(engine, mock_server, test_settings):
+    sm = aiswap_db.make_sessionmaker(engine)
+    state = AppState(sm, test_settings, static_dir=None)
+    app = create_app(state)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://127.0.0.1:8787"
+    ) as client:
+        client.headers["Authorization"] = f"Bearer {TOKEN}"
+        yield client, sm
+
+
+async def seed_account(
+    session: AsyncSession,
+    mock_server: MockProvider,
+    label: str,
+    api_key: str,
+    position: int,
+    group: str = "mock-ok",
+    state: str = "active",
+    provider: str = "openai",
+) -> Account:
+    account = Account(
+        provider=provider,
+        label=label,
+        kind="api_key",
+        state=state,
+        base_url_override=mock_server.base_url,
+    )
+    session.add(account)
+    await session.flush()
+    refs = secrets.refs_for(account.id, ["api_key"])
+    account.secret_refs = refs
+    secrets.set_secret(account.id, "api_key", api_key)
+    session.add(account)
+    await session.flush()
+    session.add(
+        PoolEntry(
+            group_name=group, position=position, account_id=account.id, preferred=position == 1
+        )
+    )
+    await session.flush()
+    return account

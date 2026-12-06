@@ -1,0 +1,169 @@
+"""Pool routing: ordered eligible accounts, race-safe cooldowns, cap-breach actions (US1/US2)."""
+
+from __future__ import annotations
+
+import time
+
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from aiswap import cooldown as cooldown_mod
+from aiswap import ledger
+from aiswap.config import Settings
+from aiswap.models import Account, Cooldown, PoolEntry
+from aiswap.notifier import cap_notification, swap_notification
+
+ELIGIBLE_STATES = {"active", "unverified", "unhealthy", "cooling"}
+SKIP_STATES = {"disabled", "quota_exhausted", "token_expired", "unsupported"}
+
+
+class NoPoolError(Exception):
+    def __init__(self, model: str) -> None:
+        self.model = model
+        super().__init__(f"no pool configured for model: {model}")
+
+
+class ChainExhaustedError(Exception):
+    def __init__(self, chain: list[str], reasons: list[str]) -> None:
+        self.chain = chain
+        self.reasons = reasons
+        super().__init__(f"all accounts failed: {chain}")
+
+
+async def expire_cooldowns(session: AsyncSession, now_mono: float | None = None) -> None:
+    now = time.monotonic() if now_mono is None else now_mono
+    rows = (await session.execute(select(Cooldown))).scalars().all()
+    for row in rows:
+        if cooldown_mod.is_expired(row.started_mono, row.duration_s, now):
+            await session.delete(row)
+            account = await session.get(Account, row.account_id)
+            if account is not None and account.state == "cooling":
+                account.state = "active"
+
+
+async def resolve_pool(session: AsyncSession, model: str) -> list[PoolEntry]:
+    entries = (
+        await session.execute(
+            select(PoolEntry)
+            .where(PoolEntry.group_name == model)
+            .order_by(PoolEntry.position)
+        )
+    ).scalars().all()
+    if not entries:
+        raise NoPoolError(model)
+    return list(entries)
+
+
+async def cool_account(
+    session: AsyncSession,
+    account: Account,
+    provider: str,
+    headers: dict[str, str],
+    default_s: int,
+    reason: str,
+    now_mono: float | None = None,
+) -> int:
+    duration, source = cooldown_mod.cooldown_from_headers(provider, headers, default_s)
+    started = time.monotonic() if now_mono is None else now_mono
+    await session.merge(
+        Cooldown(
+            account_id=account.id,
+            duration_s=duration,
+            started_mono=started,
+            reason=reason,
+            header_source=source,
+        )
+    )
+    if account.state in {"active", "unverified", "unhealthy"}:
+        account.state = "cooling"
+    await session.flush()
+    return duration
+
+
+async def _cooldown_remaining(session: AsyncSession, account_id: int, now_mono: float | None) -> int:
+    row = await session.get(Cooldown, account_id)
+    if row is None:
+        return 0
+    return cooldown_mod.remaining_s(row.started_mono, row.duration_s, now_mono)
+
+
+async def pick_account(
+    session: AsyncSession,
+    entries: list[PoolEntry],
+    tried_ids: set[int],
+    settings: Settings,
+    now_mono: float | None = None,
+) -> Account | None:
+    """First eligible, untried account in pool order; None when the chain is done."""
+    for entry in entries:
+        if entry.account_id in tried_ids:
+            continue
+        account = await session.get(Account, entry.account_id)
+        if account is None or account.state in SKIP_STATES:
+            continue
+        if account.state == "cooling" and await _cooldown_remaining(
+            session, account.id, now_mono
+        ) > 0:
+            continue
+        breached = await ledger.check_caps(session, account.id)
+        if breached:
+            for quota in breached:
+                await _apply_breach(session, account, quota)
+            continue
+        return account
+    return None
+
+
+async def _apply_breach(session: AsyncSession, account: Account, quota) -> None:
+    if quota.on_breach == "disable":
+        account.state = "disabled"
+        account.disabled_reason = f"{quota.kind} cap reached"
+        await cap_notification(session, account.label, quota.kind, "disable")
+    else:
+        account.state = "quota_exhausted"
+        await cap_notification(session, account.label, quota.kind, "demote")
+        entries = (
+            await session.execute(select(PoolEntry).where(PoolEntry.account_id == account.id))
+        ).scalars().all()
+        for entry in entries:
+            group_entries = (
+                await session.execute(
+                    select(PoolEntry)
+                    .where(PoolEntry.group_name == entry.group_name)
+                    .order_by(PoolEntry.position)
+                )
+            ).scalars().all()
+            others = [e for e in group_entries if e.id != entry.id]
+            for index, other in enumerate(others, start=1):
+                other.position = index
+                session.add(other)
+            entry.position = len(others) + 1
+            session.add(entry)
+
+
+async def record_failure(
+    session: AsyncSession,
+    account: Account,
+    provider: str,
+    headers: dict[str, str],
+    settings: Settings,
+    reason: str,
+) -> int:
+    return await cool_account(
+        session, account, provider, headers, settings.cooldown_default_s, reason
+    )
+
+
+async def emit_swap(
+    session: AsyncSession, pool: str, previous_label: str | None, next_label: str, reason: str
+) -> None:
+    if previous_label is None or previous_label == next_label:
+        return
+    await swap_notification(session, previous_label, next_label, reason, pool)
+
+
+async def clear_pool_state(session: AsyncSession, account_id: int) -> None:
+    await session.execute(delete(Cooldown).where(Cooldown.account_id == account_id))
+    account = await session.get(Account, account_id)
+    if account is not None and account.state in {"cooling", "unhealthy", "quota_exhausted"}:
+        account.state = "active"

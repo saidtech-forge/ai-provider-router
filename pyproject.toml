@@ -43,7 +43,7 @@ build-backend = "hatchling.build"
 packages = ["src/aiswap"]
 
 [tool.ruff]
-line-length = 100
+line-length = 120
 target-version = "py312"
 src = ["src", "tests"]
 
@@ -55,6 +55,7 @@ ignore = ["S101"]
 asyncio_mode = "auto"
 testpaths = ["tests"]
 addopts = "-q"
+pythonpath = ["."]
 
 [tool.mypy]
 python_version = "3.12"

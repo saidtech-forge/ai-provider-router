@@ -1,0 +1,130 @@
+"""Usage ledger: idempotent request rows, integer micro-USD cost math, cap checks (FR-011/012)."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from aiswap.models import AccountQuota, UsageEvent
+
+
+class Prices:
+    """Per-token micro-USD prices (None → free/unknown → 0)."""
+
+    def __init__(
+        self,
+        tokens_in: int | None = 0,
+        tokens_out: int | None = 0,
+        cache_read: int | None = 0,
+        cache_write: int | None = 0,
+    ) -> None:
+        self.tokens_in = tokens_in or 0
+        self.tokens_out = tokens_out or 0
+        self.cache_read = cache_read or 0
+        self.cache_write = cache_write or 0
+
+
+def compute_cost_micros(
+    prices: Prices, tokens_in: int, tokens_out: int, cache_read: int = 0, cache_write: int = 0
+) -> int:
+    """Exact integer math; micro-USD with half-up rounding only at sub-micro precision."""
+    total = (
+        Decimal(tokens_in) * Decimal(prices.tokens_in)
+        + Decimal(tokens_out) * Decimal(prices.tokens_out)
+        + Decimal(cache_read) * Decimal(prices.cache_read)
+        + Decimal(cache_write) * Decimal(prices.cache_write)
+    )
+    return int(total.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+async def record_usage(
+    session: AsyncSession,
+    *,
+    request_id: str,
+    account_id: int,
+    pool: str,
+    requested_model: str,
+    served_model: str,
+    tokens_in: int,
+    tokens_out: int,
+    cost_micros: int,
+    latency_ms: int,
+    status: str,
+    estimated: bool,
+    attempt_count: int,
+    failover_chain: list[str],
+    client_label: str,
+    cache_read_tokens: int = 0,
+    cache_write_tokens: int = 0,
+) -> UsageEvent | None:
+    """One final row per request id (idempotency guard); partial/failed rows also land here."""
+    existing = await session.scalar(select(UsageEvent).where(UsageEvent.request_id == request_id))
+    if existing is not None:
+        return None
+    event = UsageEvent(
+        request_id=request_id,
+        account_id=account_id,
+        pool=pool,
+        requested_model=requested_model,
+        served_model=served_model,
+        tokens_in=tokens_in,
+        tokens_out=tokens_out,
+        cache_read_tokens=cache_read_tokens,
+        cache_write_tokens=cache_write_tokens,
+        cost_micros=cost_micros,
+        latency_ms=latency_ms,
+        status=status,
+        estimated=estimated,
+        attempt_count=attempt_count,
+        failover_chain=json.dumps(failover_chain),
+        client_label=client_label,
+    )
+    session.add(event)
+    await session.flush()
+    return event
+
+
+async def _sum_cost(session: AsyncSession, account_id: int, since: str) -> int:
+    row = await session.execute(
+        select(func.coalesce(func.sum(UsageEvent.cost_micros), 0)).where(
+            UsageEvent.account_id == account_id, UsageEvent.ts >= since
+        )
+    )
+    return int(row.scalar_one())
+
+
+async def check_caps(session: AsyncSession, account_id: int) -> list[AccountQuota]:
+    """Return breached quotas for the account (rpm over a 60s window; daily/monthly UTC)."""
+    quotas = (
+        await session.execute(select(AccountQuota).where(AccountQuota.account_id == account_id))
+    ).scalars().all()
+    now = datetime.now(UTC)
+    breached: list[AccountQuota] = []
+    for quota in quotas:
+        if quota.kind == "rpm":
+            since = (now - timedelta(seconds=60)).isoformat()
+            row = await session.execute(
+                select(func.count())
+                .select_from(UsageEvent)
+                .where(UsageEvent.account_id == account_id, UsageEvent.ts >= since)
+            )
+            used = int(row.scalar_one())
+        elif quota.kind == "daily_usd":
+            since = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+            used = await _sum_cost(session, account_id, since)
+        else:  # monthly_usd
+            since = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
+            used = await _sum_cost(session, account_id, since)
+        if used >= quota.limit_value:
+            breached.append(quota)
+    return breached
+
+
+async def monthly_spend_micros(session: AsyncSession, account_id: int) -> int:
+    now = datetime.now(UTC)
+    since = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
+    return await _sum_cost(session, account_id, since)

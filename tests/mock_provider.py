@@ -1,0 +1,128 @@
+"""In-process OpenAI-compatible mock provider server (constitution: mocks only at the network boundary).
+
+Behavior is keyed by Authorization key and model name:
+- key `key-ratelimit` → 429 + Retry-After 60
+- key `key-servererr` → 500
+- model `mock-stall-stream` → one delta, then hang (idle/first-byte timeout tests)
+- model `mock-die-stream` → deltas then abrupt close (mid-stream failure → partial path)
+- otherwise → normal completion (non-stream JSON / SSE stream with usage)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+import time
+from typing import Any
+
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+
+
+def _chunk(model: str, delta: dict, finish: str | None = None, usage: dict | None = None) -> str:
+    body: dict[str, Any] = {
+        "id": "chatcmpl-mock",
+        "object": "chat.completion.chunk",
+        "created": int(time.time()),
+        "model": model,
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+    }
+    if usage is not None:
+        body["usage"] = usage
+    return f"data: {json.dumps(body)}\n\n"
+
+
+def build_mock_app() -> FastAPI:
+    app = FastAPI()
+
+    @app.post("/chat/completions")
+    @app.post("/v1/chat/completions")
+    async def chat(request: Request) -> Any:
+        auth = request.headers.get("authorization", "")
+        body = await request.json()
+        model = body.get("model", "mock-ok")
+        if auth.endswith("key-ratelimit"):
+            return JSONResponse(
+                {"error": {"message": "rate limited"}},
+                status_code=429,
+                headers={"retry-after": "60"},
+            )
+        if auth.endswith("key-servererr"):
+            return JSONResponse({"error": {"message": "boom"}}, status_code=500)
+        if body.get("stream"):
+
+            async def gen() -> Any:
+                yield _chunk(model, {"role": "assistant", "content": ""})
+                yield _chunk(model, {"content": "hel"})
+                if model == "mock-die-stream":
+                    yield _chunk(model, {"content": "lo"})
+                    raise RuntimeError("connection reset by peer")  # abrupt mid-stream death
+                yield _chunk(model, {"content": "lo"})
+                if model == "mock-stall-stream":
+                    await asyncio.sleep(30)
+                yield _chunk(model, {}, finish="stop")
+                yield _chunk(
+                    model,
+                    {},
+                    usage={"prompt_tokens": 9, "completion_tokens": 2, "total_tokens": 11},
+                )
+                yield "data: [DONE]\n\n"
+
+            return StreamingResponse(gen(), media_type="text/event-stream")
+        if model == "mock-hang":
+            await asyncio.sleep(30)
+        return JSONResponse(
+            {
+                "id": "chatcmpl-mock",
+                "object": "chat.completion",
+                "model": model,
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "hello from mock"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 7, "total_tokens": 12},
+            }
+        )
+
+    @app.get("/v1/models")
+    async def models() -> dict[str, Any]:
+        return {"object": "list", "data": [{"id": "mock-ok", "object": "model"}]}
+
+    return app
+
+
+class MockProvider:
+    def __init__(self) -> None:
+        self.base_url = ""
+        self.port = 0
+        self._server: uvicorn.Server | None = None
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> str:
+        import socket
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            self.port = sock.getsockname()[1]
+        config = uvicorn.Config(build_mock_app(), host="127.0.0.1", port=self.port, log_level="error")
+        self._server = uvicorn.Server(config)
+        self._thread = threading.Thread(target=self._server.run, daemon=True)
+        self._thread.start()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if getattr(self._server, "started", False):
+                self.base_url = f"http://127.0.0.1:{self.port}"
+                break
+            time.sleep(0.05)
+        return self.base_url
+
+    def stop(self) -> None:
+        if self._server is not None:
+            self._server.should_exit = True
+        if self._thread is not None:
+            self._thread.join(timeout=5)
