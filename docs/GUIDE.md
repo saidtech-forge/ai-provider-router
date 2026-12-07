@@ -62,17 +62,32 @@ aiswap accounts list
   - **Claude Pro/Max plan, at your own risk.** Anthropic does not support plan logins through a
     gateway, and your Claude account could be limited or suspended. If you accept that, click
     **connect Claude** and tick the acknowledgement. How it works and what it costs:
-    - Each request runs your **real `claude` CLI** in an empty folder, with its own tools off, your
-      hooks, plugins and personal `CLAUDE.md` off, and no saved session. The gateway never reads your
-      login and never calls Anthropic's API with it.
-    - **Agents work on the plan too (tool relay).** When OpenCode, Cline or Claude Code send tools,
-      the gateway offers those tools to the CLI; when Claude calls one, the call goes back to the app,
-      which runs it as usual, and the result goes back to Claude. To the app the plan behaves like an
-      API key. A paused session waits up to 15 minutes for the app's tool results; after that, or after
-      a gateway restart, the conversation is replayed from the text, so nothing breaks.
-    - Speed: a plain answer takes a few seconds; an agent task like "read a file and write a new one"
-      took 10-13 s end to end in tests. Cost shows `$0` (flat plan). When the plan limit is hit, the
-      account rests until the stated reset and the gateway moves on to your other accounts.
+    - Your **real `claude` CLI** serves each conversation, in an empty folder, with your hooks, plugins
+      and personal `CLAUDE.md` off. The gateway never reads your login and never calls Anthropic's API
+      with it.
+    - **One live session per conversation.** Each new message of a conversation goes into the same
+      running CLI, so nothing is replayed and the prompt cache keeps working: in tests each message
+      took 1.1-1.8 s and the cached part grew with the conversation. A session waits 15 minutes for the
+      next message; after that, after a gateway restart or when you edit an earlier message, the
+      conversation is replayed once into a fresh session. One spare CLI is kept ready per kind of
+      conversation, so a new chat skips the start-up.
+    - **Agents work on the plan (tool relay).** When OpenCode, Cline or Claude Code send tools, the
+      gateway offers those tools to the CLI; when Claude calls one, the call goes back to the app, which
+      runs it as usual, and the result goes back to Claude. To the app the plan behaves like an API key.
+    - **Images** reach Claude. **Effort**: the app's reasoning-effort setting (OpenAI
+      `reasoning_effort`, Anthropic `output_config.effort` or a thinking budget) becomes the CLI's
+      `--effort`. **Thinking** happens and its signature is passed on, but the CLI does not expose the
+      thinking text for current models, so apps show a collapsed thinking block at most.
+    - **Web search and fetch**: Claude may use its own web search and page fetch (they cannot touch
+      files). Switch it off in **Settings** if you want Claude to use only your app's tools.
+    - **Plan usage** shows on the account (5-hour and weekly windows, with reset times). A used-up
+      window rests the account until its exact reset, and among your plans the one with the most room
+      left is used first. Cost shows `$0` (flat plan).
+    - **Updates sync by themselves.** The CLI updates itself; every 6 hours the gateway checks its
+      version and, after a change, runs one small self-test (a tool round trip on haiku) and notifies
+      you of the result (**check now** on the Claude card runs it on demand). New Claude models come in
+      from your Anthropic key's model list daily, and any new model id the CLI reports is added within
+      a minute; `opus`, `sonnet` and `haiku` always mean the newest of each.
     - **Extra Claude accounts:** run `claude setup-token`, sign in with that account, and paste
       the token in the connect dialog. It lasts a year, is saved in Windows Credential Manager and
       is only given to the CLI. Your normal Claude Code login is never touched.
@@ -143,7 +158,7 @@ aiswap configure all --rollback   # take them out again
 
 | Tool | Configure | Roll back |
 |---|---|---|
-| **OpenCode** | `aiswap configure opencode` adds an `aiswap` provider to your existing `opencode.jsonc` / `opencode.json` (the V1 format, which every OpenCode version reads). Every routable model appears as `aiswap/<model>`; restart OpenCode | `aiswap configure opencode --rollback` |
+| **OpenCode** | `aiswap configure opencode` adds an `aiswap` provider to your existing `opencode.jsonc` / `opencode.json` (the V1 format, which every OpenCode version reads). Every routable model appears as `aiswap/<model>`; restart OpenCode. When models are added or retired, the list is updated by itself (a notification tells you; restart OpenCode to see it) | `aiswap configure opencode --rollback` |
 | **Claude Code** (CLI and VS Code extension), **per project** | `aiswap configure claude-code --project D:\path\to\project --model glm-5.3` writes `.claude/settings.local.json` and adds it to that project's `.gitignore`; reload the VS Code window, check with `/status` | `aiswap configure claude-code --project D:\path\to\project --rollback` |
 | **Continue** | `aiswap configure continue` appends a managed block to `~/.continue/config.yaml` | `aiswap configure continue --rollback` |
 | **Cline / Roo / Kilo** | Manual (keys live in VS Code secret storage): provider "OpenAI Compatible", base URL `http://127.0.0.1:8787/v1`, your proxy token, any model id. `aiswap configure vscode` prints it | Switch the provider back |
@@ -215,7 +230,11 @@ zero commands** — swaps happen and are announced; you watch the dashboard when
   page per 1M tokens. A model with no known price is listed on the Usage page as *unpriced*, and
   its cost shows `$0` without being measured. A flat-rate plan (for example a coding plan) is
   billed monthly by the provider, so its per-token estimate is an API-equivalent value, not a
-  charge. Rows where the provider did not report usage are flagged `estimated`.
+  charge. Rows where the provider did not report usage are flagged `estimated`. Cached input is
+  charged once, at its cache price (an unpublished cache price counts as the normal input price).
+- **Prompt caching saves real money on API keys.** Claude Code marks what may be cached; the gateway
+  passes those marks to an Anthropic key (other providers cache by themselves and never see them).
+  Measured: the same 9,700-token prompt cost $0.0012 uncached and $0.0001 from cache.
 - **Caps** (dashboard → Accounts → caps, or API): `requests / minute`, `requests / day`,
   `requests / month`, `spend / day (USD)` and `spend / month (USD)` (days and months are UTC).
   When a cap is hit the account is demoted or disabled (your choice) and you get an alert. **It

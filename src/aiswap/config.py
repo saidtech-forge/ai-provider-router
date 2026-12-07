@@ -21,6 +21,7 @@ DEFAULTS: dict[str, Any] = {
     "cooldown_default_s": 60,
     "refresh_schedule_hours": 24,
     "proxy_token_hash": "",
+    "plan_web_tools": True,  # Claude plan sessions may use Claude's own web search and fetch
 }
 
 
@@ -36,9 +37,14 @@ class Settings:
     cooldown_default_s: int = DEFAULTS["cooldown_default_s"]
     refresh_schedule_hours: int = DEFAULTS["refresh_schedule_hours"]
     proxy_token_hash: str = DEFAULTS["proxy_token_hash"]
+    plan_web_tools: bool = DEFAULTS["plan_web_tools"]
 
     @staticmethod
     def _coerce(key: str, value: Any) -> Any:  # type: ignore[misc]  # noqa: PLR0911
+        if key == "plan_web_tools":
+            if isinstance(value, str):
+                return value.strip().lower() in {"1", "true", "yes", "on"}
+            return bool(value)
         if key == "port":
             return max(1, min(65535, int(value)))
         if key in {

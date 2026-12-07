@@ -63,6 +63,7 @@ test('Ollama is offered as a local preset with its URL filled in and no key need
   await page.getByTestId('add-label').fill('my-ollama')
   await page.getByTestId('add-submit').click()
 
+  await expect.poll(() => page.evaluate(() => window.__createdAccounts?.length ?? 0)).toBe(1)
   const created = (await page.evaluate(() => window.__createdAccounts)) as unknown[]
   expect(created[0]).toEqual(
     expect.objectContaining({ provider: 'ollama', label: 'my-ollama', base_url_override: 'http://localhost:11434/v1' }),
@@ -77,6 +78,31 @@ test('the add dialog is for API keys and points subscriptions to their own panel
 
   await expect(page.getByTestId('add-kind')).toHaveCount(0)
   await expect(page.getByText('connected from the Subscriptions panel')).toBeVisible()
+})
+
+test.describe('plan usage', () => {
+  test.use({ timezoneId: 'Asia/Riyadh' })
+
+  test('a Claude plan account shows how full its 5-hour and weekly windows are', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('nav-accounts').click()
+    await expect(page.getByTestId('plan-usage-acct-02')).toHaveText(
+      '5-hour 13% (resets Dec 7, 10:00 PM) · week 44% (resets Dec 9, 3:00 AM)',
+    )
+  })
+})
+
+test('after connecting Claude the card can run the plan self-check', async ({ page }) => {
+  await page.goto('/')
+  await page.getByTestId('nav-accounts').click()
+  await page.getByTestId('connect-claude').click()
+  await page.getByTestId('claude-ack').check()
+  await page.getByTestId('claude-submit').click()
+  await expect(page.getByTestId('claude-check')).toContainText('not checked yet')
+
+  await page.getByTestId('claude-check-now').click()
+
+  await expect(page.getByTestId('claude-check')).toContainText('plan sessions checked: working · CLI 2.1.337')
 })
 
 test('Claude plan connects only after the risk is acknowledged', async ({ page }) => {

@@ -65,9 +65,12 @@ def _cost_rank(account: Account, price_in: int | None) -> tuple[int, int, int]:
     cheapest-first for this model, unknown prices last; ties keep the account order."""
     from urllib.parse import urlparse  # noqa: PLC0415
 
+    from aiswap import plan_usage  # noqa: PLC0415
+
     flat = account.kind == "oauth_subscription" or urlparse(account.base_url_override or "").hostname in LOCAL_HOSTS
     if flat:
-        return (0, 0, account.id)
+        # Among flat accounts, the one with the most plan room left goes first (spreads load across plans).
+        return (0, int(plan_usage.utilization(account.id) * 1000), account.id)
     if price_in is None:
         return (2, 0, account.id)
     return (1, price_in, account.id)

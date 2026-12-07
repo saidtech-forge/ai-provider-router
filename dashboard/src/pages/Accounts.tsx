@@ -14,7 +14,7 @@ import {
   StateBadge,
 } from '../components/ui'
 import { useT } from '../i18n'
-import { formatDuration, formatUntil } from '../lib/format'
+import { formatDuration, formatTimestamp, formatUntil } from '../lib/format'
 import { useUI } from '../store'
 import type { Account, Quota } from '../types'
 
@@ -183,6 +183,12 @@ function SubscriptionsPanel() {
   const subsQ = useQuery({ queryKey: ['subscriptions'], queryFn: api.subscriptions })
   const login = useChatGPTLogin()
   const [consenting, setConsenting] = useState(false)
+  const locale = useUI((s) => s.locale)
+  const qc = useQueryClient()
+  const check = useMutation({
+    mutationFn: api.claudeCheck,
+    onSettled: () => void qc.invalidateQueries({ queryKey: ['subscriptions'] }),
+  })
 
   if (subsQ.isLoading) return <Loading />
   if (subsQ.isError) return <ErrorBox message={String(subsQ.error)} onRetry={() => subsQ.refetch()} />
@@ -212,6 +218,28 @@ function SubscriptionsPanel() {
               </p>
               <p className="mt-2 text-[12px] text-muted">{s.reason}</p>
               {s.install_hint && <p className="mt-1 text-[11px] text-dim">{s.install_hint}</p>}
+              {s.id === 'claude' && s.status === 'connected' && (
+                <div data-testid="claude-check" className="mt-2 text-[11px]">
+                  {s.check ? (
+                    <span className={s.check.ok ? 'text-green' : 'text-red'}>
+                      {s.check.ok ? t('subs.check_ok') : t('subs.check_failed')} · CLI {s.check.version} ·{' '}
+                      {formatTimestamp(s.check.at, locale)}
+                      {!s.check.ok && <span className="block text-muted">{s.check.detail}</span>}
+                    </span>
+                  ) : (
+                    <span className="text-dim">{t('subs.check_never')}</span>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="claude-check-now"
+                    className={`${btn} ms-2`}
+                    disabled={check.isPending}
+                    onClick={() => check.mutate()}
+                  >
+                    {check.isPending ? t('subs.checking') : t('subs.check_now')}
+                  </button>
+                </div>
+              )}
               {s.id === 'claude' && (s.status === 'ready' || s.status === 'connected') ? (
                 <button
                   type="button"
@@ -593,6 +621,18 @@ export function Accounts() {
                           · {t('cooldown.until')} {formatUntil(a.cooldown_until, locale)}
                         </span>
                       )}
+                    </div>
+                  )}
+                  {a.plan_usage && (
+                    <div data-testid={`plan-usage-${a.id}`} className="mt-1 text-[11px] text-muted">
+                      {(['five_hour', 'seven_day'] as const)
+                        .filter((w) => a.plan_usage?.windows[w])
+                        .map((w) => {
+                          const win = a.plan_usage!.windows[w]!
+                          const reset = win.resets_at ? ` (${t('plan.resets')} ${formatUntil(win.resets_at, locale)})` : ''
+                          return `${t(`plan.${w}`)} ${Math.round(win.utilization * 100)}%${reset}`
+                        })
+                        .join(' · ')}
                     </div>
                   )}
                   {!a.cooldown_reason && a.state === 'disabled' && a.disabled_reason && (

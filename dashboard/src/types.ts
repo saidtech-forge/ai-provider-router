@@ -15,6 +15,7 @@ export interface Subscription {
   reason: string
   next_step: string
   install_hint: string
+  check?: CliCheck | null
 }
 
 export interface LoginStart {
@@ -47,6 +48,7 @@ export interface AccountSummary {
   cooldown_reason?: string | null
   cooldown_remaining_s?: number
   cooldown_until?: string | null
+  plan_usage?: PlanUsage | null
 }
 
 export interface Cooldown {
@@ -171,6 +173,26 @@ export interface Settings {
   retention_days: number
   chain_depth: number
   timeouts: { connect_s: number; first_byte_s: number; idle_s: number }
+  plan_web_tools?: boolean
+}
+
+export interface PlanWindow {
+  utilization: number
+  resets_at: string | null
+  status: string
+}
+
+export interface PlanUsage {
+  status: string
+  at: string
+  windows: Partial<Record<'five_hour' | 'seven_day', PlanWindow>>
+}
+
+export interface CliCheck {
+  version: string
+  ok: boolean
+  detail: string
+  at: string
 }
 
 export interface CatalogModel {

@@ -418,6 +418,21 @@ async def _refresh_claude_cli(session: AsyncSession, account: Account) -> tuple[
     models: dict[str, tuple[str, dict[str, Any]]] = {
         alias: (f"Claude {alias} (latest)", alias_details) for alias in ALIASES
     }
+    key = catalog_key(account)
+    for row in (await session.execute(select(CatalogEntry).where(CatalogEntry.provider == key))).scalars().all():
+        if row.model_id.startswith("claude"):  # learned from the CLI earlier: keep it until it stops resolving
+            models.setdefault(
+                row.model_id,
+                (
+                    row.display_name,
+                    {
+                        "capabilities": row.capabilities,
+                        "context_window": row.context_window,
+                        "max_output": row.max_output,
+                        "description": row.description,
+                    },
+                ),
+            )
     for row in listed:
         if row.model_id.startswith("claude"):
             details = {
@@ -434,6 +449,40 @@ async def _refresh_claude_cli(session: AsyncSession, account: Account) -> tuple[
             fresh += 1
     await mark_missing_retired(session, key, set(models))
     return fresh, f"{len(models)} models"
+
+
+async def add_learned_models(session: AsyncSession) -> int:
+    """Models a Claude plan's CLI reported in real use (an alias resolved to a new id) join its catalogue,
+    with details copied from an Anthropic API row of the same model when there is one."""
+    from aiswap import relay  # noqa: PLC0415
+
+    added = 0
+    for account_id, model_id in list(relay.LEARNED):
+        relay.LEARNED.discard((account_id, model_id))
+        account = await session.get(Account, account_id)
+        if account is None or account.provider != "claude-cli":
+            continue
+        key = catalog_key(account)
+        if await session.get(CatalogEntry, (key, model_id)) is not None:
+            continue
+        source = (
+            (await session.execute(select(CatalogEntry).where(CatalogEntry.model_id == model_id).limit(1)))
+            .scalars()
+            .first()
+        )
+        details = (
+            {
+                "capabilities": source.capabilities,
+                "context_window": source.context_window,
+                "max_output": source.max_output,
+                "description": source.description,
+            }
+            if source
+            else merge_details({"capabilities": {"reasoning", "vision", "pdf"}}, {})
+        )
+        await upsert_entry(session, key, model_id, source.display_name if source else "", None, details)
+        added += 1
+    return added
 
 
 async def refresh_account(session: AsyncSession, account: Account) -> tuple[int, str]:

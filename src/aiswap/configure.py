@@ -213,6 +213,31 @@ def configure_opencode(models: list[str]) -> str:
     )
 
 
+def sync_opencode(models: list[str]) -> str:
+    """Keep the aiswap provider's model list in step with the catalogue. Touches nothing unless the user
+    configured OpenCode with aiswap and the list actually changed; never rewrites a file with comments."""
+    path = opencode_config_path()
+    if not path.exists() or _has_comments(path.read_text(encoding="utf-8")):
+        return ""
+    data = _read_json(path)
+    provider = (data.get("provider") or {}).get(PROVIDER_ID)
+    if not isinstance(provider, dict) or not models:
+        return ""
+    current = set((provider.get("models") or {}).keys())
+    if current == set(models):
+        return ""
+    added, removed = sorted(set(models) - current), sorted(current - set(models))
+    _backup(path)
+    provider["models"] = {model: (provider.get("models") or {}).get(model) or {"name": model} for model in models}
+    _write_json(path, data)
+    parts = []
+    if added:
+        parts.append(f"added {len(added)}: {', '.join(added[:8])}{'…' if len(added) > 8 else ''}")
+    if removed:
+        parts.append(f"removed {len(removed)}: {', '.join(removed[:8])}{'…' if len(removed) > 8 else ''}")
+    return "; ".join(parts) + " (restart OpenCode to see them)"
+
+
 def rollback_opencode() -> str:
     path = opencode_config_path()
     data = _read_json(path)

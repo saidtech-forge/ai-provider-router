@@ -58,6 +58,7 @@ export function Settings() {
                 retention_days: form.retention_days,
                 chain_depth: form.chain_depth,
                 timeouts: form.timeouts,
+                plan_web_tools: form.plan_web_tools,
               })
             }}
           >
@@ -140,6 +141,18 @@ export function Settings() {
                 </div>
               </div>
             </fieldset>
+            <label className="flex items-start gap-2 text-[12px] text-fg">
+              <input
+                type="checkbox"
+                data-testid="s-plan-web"
+                checked={form.plan_web_tools ?? true}
+                onChange={(e) => setForm({ ...form, plan_web_tools: e.target.checked })}
+              />
+              <span>
+                {t('settings.plan_web')}
+                <span className="block text-[11px] text-dim">{t('settings.plan_web_hint')}</span>
+              </span>
+            </label>
             <div className="flex items-center gap-3 pt-1">
               <button type="submit" className={btn} data-testid="settings-save" disabled={patch.isPending}>
                 {t('common.save')}

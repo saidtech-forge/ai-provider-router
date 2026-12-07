@@ -137,9 +137,18 @@ async def test_manually_disabled_account_is_never_auto_enabled(app_client, sessi
 
 def test_cost_uses_micro_usd_per_million_tokens():
     prices = ledger.Prices(tokens_in=120_000, tokens_out=480_000, cache_read=2_400)  # $0.12 / $0.48 / $0.0024 per 1M
-    assert ledger.compute_cost_micros(prices, 1_000_000, 1_000_000, 1_000_000) == 602_400
     assert ledger.compute_cost_micros(prices, 1000, 1000) == 600  # $0.0006
     assert ledger.compute_cost_micros(ledger.Prices(), 5000, 5000) == 0
+
+
+def test_cached_input_is_charged_once_at_its_own_price():
+    """Providers report input with the cached part included; it must not be charged twice."""
+    prices = ledger.Prices(tokens_in=3_000_000, tokens_out=15_000_000, cache_read=300_000, cache_write=3_750_000)
+    # 10,000 input of which 8,000 read from cache and 1,000 written to it; 100 output
+    cost = ledger.compute_cost_micros(prices, 10_000, 100, cache_read=8_000, cache_write=1_000)
+    assert cost == 3_000 + 1_500 + 2_400 + 3_750  # 1,000 uncached + output + cache read + cache write
+    no_cache_price = ledger.Prices(tokens_in=1_000_000, tokens_out=0, cache_read=None, cache_write=None)
+    assert ledger.compute_cost_micros(no_cache_price, 1_000, 0, cache_read=600) == 1_000  # read at input price
 
 
 async def test_prices_come_from_the_providers_own_listing(app_client, session):
@@ -191,9 +200,7 @@ async def test_prices_fall_back_to_the_litellm_table(app_client, session, mock_s
 
 
 async def test_real_cost_is_recorded_and_unpriced_models_are_reported(app_client, session):
-    listing = MockProvider(
-        models=[_priced("mock-ok", 1000, 2000), {"id": "mock-unpriced", "object": "model"}]
-    )
+    listing = MockProvider(models=[_priced("mock-ok", 1000, 2000), {"id": "mock-unpriced", "object": "model"}])
     listing.start()
     try:
         client, _sm = app_client
@@ -213,9 +220,7 @@ async def test_real_cost_is_recorded_and_unpriced_models_are_reported(app_client
 
 
 async def test_spend_cap_triggers_on_real_cost(app_client, session):
-    listing = MockProvider(
-        models=[_priced("mock-ok", 1000, 2000)]
-    )
+    listing = MockProvider(models=[_priced("mock-ok", 1000, 2000)])
     listing.start()
     try:
         client, sm = app_client

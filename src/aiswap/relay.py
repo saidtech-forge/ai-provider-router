@@ -1,20 +1,26 @@
-"""Tool relay: agent requests (with tools) served by a Claude plan through the owner's real `claude` CLI.
+"""Claude plan sessions: every request for a Claude plan account, served by the owner's real `claude` CLI.
 
-The caller's tools are offered to the CLI as an MCP server hosted by this gateway at a one-time secret
-URL. When Claude calls one, the gateway returns that call to the caller (OpenCode, Cline, Claude Code…)
-as an ordinary tool call and keeps the CLI process waiting. The caller runs the tool and sends the
-result in its next request; the gateway recognises the call id, answers the CLI's pending MCP request,
-and streams what Claude does next. The CLI keeps its own built-in tools disabled (`--tools ""`), so
-it can only act through the caller's tools, exactly as with an API key.
+One live CLI process per conversation, fed through `--input-format stream-json`:
+- the next user message of a conversation goes into the same process (no replay, the CLI's prompt cache
+  keeps working);
+- the caller's tools are offered to the CLI as an MCP server hosted by this gateway at a one-time secret
+  URL; when Claude calls one, the call is returned to the caller (OpenCode, Cline, Claude Code…) as an
+  ordinary tool call while the CLI waits, and the caller's result resumes it;
+- images in user messages reach Claude; thinking comes back as reasoning; the caller's effort setting
+  becomes `--effort`; Claude's own web search and fetch can be allowed (they cannot touch files);
+- plan usage (`rate_limit_event`) is recorded per account;
+- one spare process per conversation shape is kept ready, so a new conversation skips the start-up.
 
-If no live session matches (expired, gateway restarted), the conversation so far is replayed to a
-fresh CLI run as a transcript, so a request never fails just because the relay forgot it.
+When no live session matches (expired, gateway restarted, an earlier message edited), the conversation is
+replayed to a fresh process as a transcript, so a request never fails because a session was forgotten.
+The gateway never reads or sends the plan's login.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -28,16 +34,23 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from aiswap import claude_cli
+from aiswap import claude_cli, plan_usage
 from aiswap.config import Settings
 from aiswap.engine import UpstreamError
 from aiswap.models import Account
 
 SERVER = "aiswap"
 PREFIX = f"mcp__{SERVER}__"
-IDLE_S = 900  # how long a paused session waits for the caller's tool results
+WEB_TOOLS = ("WebSearch", "WebFetch")
+IDLE_S = 900  # a session waits this long for the caller's next message or tool results
 TOOL_TIMEOUT_MS = IDLE_S * 1000
 MAX_TURNS = "100"
+MAX_PROCESSES_PER_ACCOUNT = 6
+EFFORTS = {"low", "medium", "high", "xhigh", "max"}
+EFFORT_ALIASES = {"minimal": "low", "none": None}
+
+# Models the CLI reported (an alias resolved to a full id) that the catalogue may not list yet.
+LEARNED: set[tuple[int, str]] = set()
 
 
 @dataclass
@@ -45,19 +58,21 @@ class PendingCall:
     call_id: str
     name: str
     arguments: str
-    result: asyncio.Future[str] | None = None
 
 
 @dataclass
 class Session:
     secret: str
     account_id: int
+    shape: tuple[Any, ...]
     tools: list[dict[str, Any]]
+    spare: bool = False
     process: asyncio.subprocess.Process | None = None
     events: asyncio.Queue[dict[str, Any] | None] = field(default_factory=asyncio.Queue)
     calls: list[PendingCall] = field(default_factory=list)  # Claude's tool calls not yet answered
     results: dict[str, str] = field(default_factory=dict)  # caller results waiting for the CLI's MCP call
     waiting: dict[str, asyncio.Future[str]] = field(default_factory=dict)  # CLI MCP calls waiting for a result
+    user_fps: list[str] = field(default_factory=list)  # fingerprints of the user messages already sent
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     last_used: float = field(default_factory=time.monotonic)
     dirs: list[str] = field(default_factory=list)
@@ -65,9 +80,15 @@ class Session:
     recent: list[str] = field(default_factory=list)  # last raw events, for the failure log
     stderr: str = ""
 
+    def alive(self) -> bool:
+        return not self.finished and self.process is not None and self.process.returncode is None
 
-SESSIONS: dict[str, Session] = {}  # by secret
+
+SESSIONS: dict[str, Session] = {}  # by secret (live and spare)
 BY_CALL_ID: dict[str, str] = {}  # tool call id -> session secret
+
+
+# ---- request reading ---------------------------------------------------------------------------
 
 
 def _text(content: Any) -> str:
@@ -76,6 +97,39 @@ def _text(content: Any) -> str:
     if isinstance(content, list):
         return "".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")
     return ""
+
+
+def _images(content: Any) -> list[dict[str, Any]]:
+    """OpenAI image parts → Anthropic image blocks (base64 data URLs or plain URLs)."""
+    blocks: list[dict[str, Any]] = []
+    for part in content if isinstance(content, list) else []:
+        if not isinstance(part, dict) or part.get("type") != "image_url":
+            continue
+        image = part.get("image_url")
+        url = str(image.get("url") if isinstance(image, dict) else image or "")
+        match = re.match(r"data:([^;]+);base64,(.*)", url, re.DOTALL)
+        if match:
+            blocks.append({"type": "image", "source": {"type": "base64", "media_type": match[1], "data": match[2]}})
+        elif url.startswith(("http://", "https://")):
+            blocks.append({"type": "image", "source": {"type": "url", "url": url}})
+    return blocks
+
+
+def _fingerprint(message: dict[str, Any]) -> str:
+    content = message.get("content")
+    digest = hashlib.sha256(_text(content).encode("utf-8"))
+    for image in _images(content):
+        digest.update(json.dumps(image["source"], sort_keys=True).encode())
+    return digest.hexdigest()[:16]
+
+
+def _user_fps(payload: dict[str, Any]) -> list[str]:
+    return [_fingerprint(m) for m in payload.get("messages", []) if m.get("role") == "user"]
+
+
+def _system(payload: dict[str, Any]) -> str:
+    parts = [_text(m.get("content")) for m in payload.get("messages", []) if m.get("role") in {"system", "developer"}]
+    return "\n\n".join(p for p in parts if p) or "You are a helpful assistant."
 
 
 def _canon(arguments: Any) -> str:
@@ -103,6 +157,26 @@ def mcp_tools(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return tools
 
 
+def effort(payload: dict[str, Any]) -> str | None:
+    """The caller's reasoning effort as a CLI `--effort` level, None to leave the CLI's default."""
+    raw = str(payload.get("reasoning_effort") or "").lower()
+    value = EFFORT_ALIASES.get(raw, raw)
+    return value if value in EFFORTS else None
+
+
+def shape(account: Account, payload: dict[str, Any], settings: Settings) -> tuple[Any, ...]:
+    """What a CLI process is fixed to at start: a session can only continue a request of the same shape."""
+    tools = json.dumps(mcp_tools(payload), sort_keys=True)
+    return (
+        account.id,
+        str(payload.get("model") or "sonnet"),
+        effort(payload),
+        hashlib.sha256(tools.encode()).hexdigest()[:16],
+        hashlib.sha256(_system(payload).encode()).hexdigest()[:16],
+        bool(settings.plan_web_tools),
+    )
+
+
 _WORKDIR = (
     # OpenCode "Working directory: X", Claude Code "Primary working directory: X"
     re.compile(r"(?im)^[\s\-*]*(?:primary\s+|current\s+)*working\s+directory[^:\n(]*:\s*(.+?)\s*$"),
@@ -120,30 +194,26 @@ def client_workdir(system: str) -> str | None:
     return None
 
 
-def _with_workdir_note(system: str, conversation: str) -> str:
+def _workdir_note(system: str) -> str:
     """The CLI runs in an empty temp folder and tells the model so; the caller's tools act in the caller's
     project. Say which folder is real so tool calls use the caller's paths."""
     folder = client_workdir(system)
     if not folder:
-        return conversation
+        return ""
     return (
         f"[Environment note: the user's project folder is {folder}. Every path in your tool calls refers to "
-        "that folder on the user's machine. Ignore any other working directory you may have been told about.]"
-        f"\n\n{conversation}"
+        "that folder on the user's machine. Ignore any other working directory you may have been told about.]\n\n"
     )
 
 
 def transcript(payload: dict[str, Any]) -> tuple[str, str]:
-    """(system prompt, conversation) for a fresh run, with earlier tool calls and results written out."""
-    system: list[str] = []
+    """(system prompt, first message text) for a fresh process: the last user message as is when it is the
+    whole conversation, otherwise the conversation so far written out, tool calls and results included."""
+    system = _system(payload)
     lines: list[str] = []
-    messages = payload.get("messages", [])
-    for message in messages:
+    for message in payload.get("messages", []):
         role, text = message.get("role"), _text(message.get("content"))
-        if role in {"system", "developer"}:
-            if text:
-                system.append(text)
-        elif role == "user" and text:
+        if role == "user" and (text or _images(message.get("content"))):
             lines.append(f"[user]\n{text}")
         elif role == "assistant":
             if text:
@@ -155,30 +225,45 @@ def transcript(payload: dict[str, Any]) -> tuple[str, str]:
             lines.append(f"[tool result]\n{text}")
     if not lines:
         raise UpstreamError("error:EmptyPrompt")
-    system_text = "\n\n".join(system) or "You are a helpful assistant."
     if len(lines) == 1 and lines[0].startswith("[user]\n"):
-        return system_text, _with_workdir_note(system_text, lines[0][len("[user]\n") :])
+        return system, _workdir_note(system) + lines[0][len("[user]\n") :]
     conversation = (
         "Conversation so far, including tools you already called and their results:\n\n"
         + "\n\n".join(lines)
         + "\n\nContinue as the assistant from here, calling tools when needed."
     )
-    return system_text, _with_workdir_note(system_text, conversation)
+    return system, _workdir_note(system) + conversation
 
 
-def _prune() -> None:
-    now = time.monotonic()
-    for secret, session in list(SESSIONS.items()):
-        if session.finished or now - session.last_used > IDLE_S:
-            _close(session)
-            SESSIONS.pop(secret, None)
+def _last_user(payload: dict[str, Any]) -> dict[str, Any] | None:
+    messages = payload.get("messages", [])
+    return messages[-1] if messages and messages[-1].get("role") == "user" else None
+
+
+def _tail(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Messages after the last assistant message (tool results and any user text sent with them)."""
+    messages = payload.get("messages", [])
+    for index in range(len(messages) - 1, -1, -1):
+        if messages[index].get("role") == "assistant":
+            return messages[index + 1 :]
+    return []
+
+
+# ---- session bookkeeping ---------------------------------------------------------------------------
 
 
 def _close(session: Session) -> None:
     session.finished = True
     if session.process is not None and session.process.returncode is None:
+        if session.process.stdin is not None:
+            with contextlib.suppress(Exception):
+                session.process.stdin.close()
         with contextlib.suppress(ProcessLookupError):
             session.process.kill()
+    transport = getattr(session.process, "_transport", None)
+    if transport is not None:  # release the pipes now instead of at garbage collection
+        with contextlib.suppress(Exception):
+            transport.close()
     for future in session.waiting.values():
         if not future.done():
             future.set_exception(ConnectionError("relay session closed"))
@@ -186,43 +271,86 @@ def _close(session: Session) -> None:
         BY_CALL_ID.pop(call_id, None)
     for folder in session.dirs:
         shutil.rmtree(folder, ignore_errors=True)
+    SESSIONS.pop(session.secret, None)
 
 
-def find_session(payload: dict[str, Any], account: Account) -> Session | None:
-    """The live session whose pending tool calls this request answers."""
-    messages = payload.get("messages", [])
-    tail = []
-    for message in reversed(messages):
+def _prune() -> None:
+    now = time.monotonic()
+    for session in list(SESSIONS.values()):
+        if not session.lock.locked() and (not session.alive() or now - session.last_used > IDLE_S):
+            _close(session)
+
+
+def _make_room(account_id: int) -> None:
+    """At most MAX_PROCESSES_PER_ACCOUNT processes per account: close the least recently used idle ones."""
+    mine = [s for s in SESSIONS.values() if s.account_id == account_id]
+    idle = sorted((s for s in mine if not s.lock.locked()), key=lambda s: (not s.spare, s.last_used))
+    for session in idle[: max(0, len(mine) - MAX_PROCESSES_PER_ACCOUNT + 1)]:
+        _close(session)
+
+
+def _session_for_tool_results(payload: dict[str, Any], account: Account) -> Session | None:
+    for message in _tail(payload):
         if message.get("role") != "tool":
-            break
-        tail.append(message)
-    for message in tail:
-        secret = BY_CALL_ID.get(str(message.get("tool_call_id", "")))
-        session = SESSIONS.get(secret or "")
-        if session and not session.finished and session.account_id == account.id:
+            continue
+        session = SESSIONS.get(BY_CALL_ID.get(str(message.get("tool_call_id", ""))) or "")
+        if session and session.alive() and session.account_id == account.id:
             return session
     return None
 
 
-def _consume(session: Session, call_id: str) -> None:
-    session.calls = [c for c in session.calls if c.call_id != call_id]
-    BY_CALL_ID.pop(call_id, None)
+def _session_for_next_message(payload: dict[str, Any], account: Account, settings: Settings) -> Session | None:
+    fps, wanted = _user_fps(payload), shape(account, payload, settings)
+    for session in SESSIONS.values():
+        if (
+            not session.spare
+            and session.alive()
+            and not session.lock.locked()
+            and not session.calls
+            and session.shape == wanted
+            and session.user_fps == fps[:-1]
+        ):
+            return session
+    return None
+
+
+def _close_superseded(payload: dict[str, Any], account: Account, settings: Settings) -> None:
+    """A conversation that restarts from an edited or abandoned point leaves its old process behind."""
+    fps, wanted = _user_fps(payload), shape(account, payload, settings)
+    for session in list(SESSIONS.values()):
+        if (
+            not session.spare
+            and not session.lock.locked()
+            and session.shape == wanted
+            and session.user_fps
+            and fps[: len(session.user_fps)] == session.user_fps
+        ):
+            _close(session)
 
 
 def deliver_results(session: Session, payload: dict[str, Any]) -> None:
-    """Hand the caller's tool results to the CLI: answer calls already waiting, keep the rest for later."""
+    """Hand the caller's tool results to the CLI. User text sent with them (Claude Code adds reminders next to
+    tool results) is appended to the last result so Claude still sees it."""
+    tail = _tail(payload)
+    extra = "\n\n".join(_text(m.get("content")) for m in tail if m.get("role") == "user" and _text(m.get("content")))
     pending = {c.call_id for c in session.calls}
-    for message in payload.get("messages", []):
+    results = [m for m in tail if m.get("role") == "tool" and str(m.get("tool_call_id", "")) in pending]
+    for index, message in enumerate(results):
         call_id = str(message.get("tool_call_id", ""))
-        if message.get("role") != "tool" or call_id not in pending:
-            continue
         text = _text(message.get("content")) or "(no output)"
+        if extra and index == len(results) - 1:
+            text = f"{text}\n\n{extra}"
         future = session.waiting.pop(call_id, None)
         if future is not None and not future.done():
             future.set_result(text)
             _consume(session, call_id)
         else:
             session.results[call_id] = text  # the CLI asks for it later (it fetches results one by one)
+
+
+def _consume(session: Session, call_id: str) -> None:
+    session.calls = [c for c in session.calls if c.call_id != call_id]
+    BY_CALL_ID.pop(call_id, None)
 
 
 async def mcp_call(secret: str, name: str, arguments: dict[str, Any]) -> str:
@@ -242,6 +370,9 @@ async def mcp_call(secret: str, name: str, arguments: dict[str, Any]) -> str:
     future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
     session.waiting[match.call_id] = future
     return await asyncio.wait_for(future, timeout=IDLE_S)
+
+
+# ---- processes ---------------------------------------------------------------------------------------
 
 
 async def _read(session: Session) -> None:
@@ -264,7 +395,7 @@ async def _read(session: Session) -> None:
 
 
 def _log_failure(session: Session, reason: str) -> None:
-    """Keep what the CLI said when a relay session fails (no secrets: prompts are not logged)."""
+    """Keep what the CLI said when a session fails (prompts are not logged)."""
     from platformdirs import user_data_dir  # noqa: PLC0415
 
     path = Path(user_data_dir("aiswap", appauthor=False)) / "relay-last-error.log"
@@ -277,31 +408,32 @@ def _log_failure(session: Session, reason: str) -> None:
         )
 
 
-async def _start(account: Account, payload: dict[str, Any], settings: Settings) -> Session:
-    system, conversation = transcript(payload)
-    session = Session(secret=pysecrets.token_urlsafe(32), account_id=account.id, tools=mcp_tools(payload))
+async def _spawn(account: Account, payload: dict[str, Any], settings: Settings, spare: bool) -> Session:
+    session = Session(
+        secret=pysecrets.token_urlsafe(32),
+        account_id=account.id,
+        shape=shape(account, payload, settings),
+        tools=mcp_tools(payload),
+        spare=spare,
+    )
     workdir = tempfile.mkdtemp(prefix="aiswap-relay-")  # stays empty
     promptdir = tempfile.mkdtemp(prefix="aiswap-relay-prompt-")
     session.dirs = [workdir, promptdir]
     system_file = os.path.join(promptdir, "system.txt")
-    mcp_file = os.path.join(promptdir, "mcp.json")
-    url = f"http://127.0.0.1:{settings.port}/mcp/relay/{session.secret}"
-    mcp_config = {"mcpServers": {SERVER: {"type": "http", "url": url, "timeout": TOOL_TIMEOUT_MS}}}
-    await asyncio.to_thread(Path(system_file).write_text, system, "utf-8")
-    await asyncio.to_thread(Path(mcp_file).write_text, json.dumps(mcp_config), "utf-8")
+    await asyncio.to_thread(Path(system_file).write_text, _system(payload), "utf-8")
+    builtin = list(WEB_TOOLS) if settings.plan_web_tools else []
+    allowed = list(builtin)
     args = [
         "-p",
+        "--input-format",
+        "stream-json",
         "--output-format",
         "stream-json",
         "--verbose",
         "--include-partial-messages",
         "--tools",
-        "",
+        ",".join(builtin),
         "--strict-mcp-config",
-        "--mcp-config",
-        mcp_file,
-        "--allowedTools",
-        f"{PREFIX}*",
         "--max-turns",
         MAX_TURNS,
         "--no-session-persistence",
@@ -311,8 +443,21 @@ async def _start(account: Account, payload: dict[str, Any], settings: Settings) 
         system_file,
         *(await claude_cli.isolation_args(promptdir)),
     ]
+    if session.tools:
+        mcp_file = os.path.join(promptdir, "mcp.json")
+        url = f"http://127.0.0.1:{settings.port}/mcp/relay/{session.secret}"
+        config = {"mcpServers": {SERVER: {"type": "http", "url": url, "timeout": TOOL_TIMEOUT_MS}}}
+        await asyncio.to_thread(Path(mcp_file).write_text, json.dumps(config), "utf-8")
+        args += ["--mcp-config", mcp_file]
+        allowed.append(f"{PREFIX}*")
+    if allowed:
+        args += ["--allowedTools", ",".join(allowed)]
+    level = effort(payload)
+    if level:
+        args += ["--effort", level]
     env = claude_cli.cli_env(account)
     env["MCP_TOOL_TIMEOUT"] = str(TOOL_TIMEOUT_MS)
+    _make_room(account.id)
     SESSIONS[session.secret] = session
     try:
         session.process = await asyncio.create_subprocess_exec(
@@ -326,48 +471,84 @@ async def _start(account: Account, payload: dict[str, Any], settings: Settings) 
         )
     except OSError as exc:
         _close(session)
-        SESSIONS.pop(session.secret, None)
         raise UpstreamError("error:ClaudeCliMissing") from exc
-    assert session.process.stdin is not None  # noqa: S101
-    session.process.stdin.write(conversation.encode("utf-8"))
-    await session.process.stdin.drain()
-    session.process.stdin.close()
     asyncio.get_running_loop().create_task(_read(session))
     return session
+
+
+async def _send(session: Session, text: str, images: list[dict[str, Any]]) -> None:
+    assert session.process is not None and session.process.stdin is not None  # noqa: S101
+    content: list[dict[str, Any]] = [*images, {"type": "text", "text": text or "(see attached)"}]
+    message = {"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": None}
+    session.process.stdin.write((json.dumps(message) + "\n").encode("utf-8"))
+    await session.process.stdin.drain()
+    session.last_used = time.monotonic()
+
+
+def _take_spare(wanted: tuple[Any, ...]) -> Session | None:
+    for session in SESSIONS.values():
+        if session.spare and session.shape == wanted and session.alive() and not session.lock.locked():
+            session.spare = False
+            return session
+    return None
+
+
+async def _keep_spare(account: Account, payload: dict[str, Any], settings: Settings) -> None:
+    """Start one spare process for this conversation shape, so the next new conversation skips the start-up."""
+    wanted = shape(account, payload, settings)
+    if any(s.spare and s.shape == wanted and s.alive() for s in SESSIONS.values()):
+        return
+    with contextlib.suppress(Exception):
+        await _spawn(account, payload, settings, spare=True)
+
+
+# ---- turns -----------------------------------------------------------------------------------------
 
 
 def _chunk(delta: dict[str, Any] | None = None, finish: str | None = None, usage: dict[str, Any] | None = None) -> Any:
     return claude_cli._chunk(delta, finish, usage)
 
 
+def _blocked(session: Session, event: dict[str, Any]) -> UpstreamError:
+    seconds = plan_usage.seconds_until_reset_if_blocked(session.account_id)
+    if event.get("api_error_status") == 429 or seconds is not None:
+        if seconds:
+            return UpstreamError("quota", {"retry-after": str(seconds + 60)})
+        return claude_cli._quota(str(event.get("result") or ""))
+    return claude_cli._classify(str(event.get("result") or event.get("subtype") or ""))
+
+
 async def _turn(session: Session, settings: Settings) -> AsyncIterator[Any]:
-    """Stream one assistant turn: text, then either tool calls (session pauses) or the final answer."""
-    tools: list[dict[str, Any]] = []
-    usage: dict[str, int] = {}
+    """Stream one assistant turn: text and thinking, then either the caller's tool calls (the session pauses)
+    or the end of the turn (the session stays ready for the next message)."""
+    calls: list[dict[str, Any]] = []
     stop_reason: str | None = None
+    usage: dict[str, Any] = {}
     while True:
         try:
             event = await asyncio.wait_for(session.events.get(), timeout=settings.timeout_idle_s + 60)
         except TimeoutError as exc:
             _close(session)
             raise UpstreamError("timeout") from exc
-        if event is None:  # the CLI exited without a result
+        if event is None:  # the CLI exited
             _log_failure(session, "cli exited without a result")
             _close(session)
             raise claude_cli._classify(session.stderr)
         session.last_used = time.monotonic()
         kind = event.get("type")
-        if kind == "stream_event":
+        if kind == "rate_limit_event":
+            plan_usage.record(session.account_id, event.get("rate_limit_info") or {})
+        elif kind == "system" and event.get("subtype") == "init" and event.get("model"):
+            LEARNED.add((session.account_id, str(event["model"])))
+        elif kind == "stream_event":
             inner = event.get("event") or {}
             inner_type = inner.get("type")
             if inner_type == "message_start":
-                tools, stop_reason = [], None
-                start_usage = (inner.get("message") or {}).get("usage") or {}
-                usage = {k: int(v) for k, v in start_usage.items() if isinstance(v, int)}
+                calls, stop_reason = [], None
             elif inner_type == "content_block_start":
                 block = inner.get("content_block") or {}
                 if block.get("type") == "tool_use":
-                    tools.append(
+                    calls.append(
                         {
                             "id": block.get("id") or f"toolu_{uuid.uuid4().hex[:24]}",
                             "name": block.get("name", ""),
@@ -376,58 +557,80 @@ async def _turn(session: Session, settings: Settings) -> AsyncIterator[Any]:
                     )
             elif inner_type == "content_block_delta":
                 delta = inner.get("delta") or {}
-                if delta.get("type") == "text_delta" and delta.get("text"):
+                delta_type = delta.get("type")
+                if delta_type == "text_delta" and delta.get("text"):
                     yield _chunk({"content": delta["text"]})
-                elif delta.get("type") == "input_json_delta" and tools:
-                    tools[-1]["args"] += delta.get("partial_json", "")
+                elif delta_type == "thinking_delta" and delta.get("thinking"):
+                    yield _chunk({"reasoning_content": delta["thinking"]})
+                elif delta_type == "signature_delta" and delta.get("signature"):
+                    yield _chunk({"reasoning_signature": delta["signature"]})
+                elif delta_type == "input_json_delta" and calls:
+                    calls[-1]["args"] += delta.get("partial_json", "")
             elif inner_type == "message_delta":
                 stop_reason = (inner.get("delta") or {}).get("stop_reason") or stop_reason
-                for k, v in (inner.get("usage") or {}).items():
-                    if isinstance(v, int):
-                        usage[k] = v
-            elif inner_type == "message_stop" and stop_reason == "tool_use" and tools:
-                calls = []
-                for index, tool in enumerate(tools):
-                    name = tool["name"].removeprefix(PREFIX)
-                    arguments = tool["args"] or "{}"
-                    session.calls.append(PendingCall(call_id=tool["id"], name=name, arguments=arguments))
-                    BY_CALL_ID[tool["id"]] = session.secret
-                    calls.append(
-                        {
-                            "index": index,
-                            "id": tool["id"],
-                            "type": "function",
-                            "function": {"name": name, "arguments": arguments},
-                        }
-                    )
-                yield _chunk({"tool_calls": calls})
-                yield _chunk({}, "tool_calls")
-                yield _chunk(usage=claude_cli._usage(usage))
-                return
+            elif inner_type == "message_stop" and stop_reason == "tool_use":
+                # Only the caller's tools end the turn; Claude's own web tools run inside the CLI.
+                mine = [c for c in calls if c["name"].startswith(PREFIX)]
+                if mine:
+                    out = []
+                    for index, call in enumerate(mine):
+                        name, arguments = call["name"].removeprefix(PREFIX), call["args"] or "{}"
+                        session.calls.append(PendingCall(call_id=call["id"], name=name, arguments=arguments))
+                        BY_CALL_ID[call["id"]] = session.secret
+                        out.append(
+                            {
+                                "index": index,
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {"name": name, "arguments": arguments},
+                            }
+                        )
+                    yield _chunk({"tool_calls": out})
+                    yield _chunk({}, "tool_calls")
+                    yield _chunk(usage=claude_cli._usage(usage or {}))
+                    return
+        elif kind == "assistant":
+            message_usage = (event.get("message") or {}).get("usage")
+            if isinstance(message_usage, dict):
+                usage = message_usage
         elif kind == "result":
             if event.get("is_error") or event.get("subtype") not in (None, "success"):
                 _log_failure(session, f"error result: {event.get('subtype')}")
                 _close(session)
-                if event.get("api_error_status") == 429:
-                    raise claude_cli._quota(str(event.get("result") or ""))
-                raise claude_cli._classify(str(event.get("result") or event.get("subtype") or ""))
-            _close(session)
+                raise _blocked(session, event)
             yield _chunk({}, "stop")
-            yield _chunk(usage=claude_cli._usage(usage or event.get("usage") or {}))
+            yield _chunk(usage=claude_cli._usage(event.get("usage") or usage or {}))
             return
 
 
 async def stream_chunks(account: Account, payload: dict[str, Any], settings: Settings) -> AsyncIterator[Any]:
     _prune()
-    session = find_session(payload, account)
+    fps = _user_fps(payload)
+    session = _session_for_tool_results(payload, account)
     if session is not None:
         async with session.lock:
             deliver_results(session, payload)
+            session.user_fps = fps
             async for chunk in _turn(session, settings):
                 yield chunk
         return
-    session = await _start(account, payload, settings)
+    last = _last_user(payload)
+    session = _session_for_next_message(payload, account, settings) if last is not None else None
+    if session is not None:
+        async with session.lock:
+            assert last is not None  # noqa: S101
+            await _send(session, _text(last.get("content")), _images(last.get("content")))
+            session.user_fps = fps
+            async for chunk in _turn(session, settings):
+                yield chunk
+        return
+    _close_superseded(payload, account, settings)
+    session = _take_spare(shape(account, payload, settings)) or await _spawn(account, payload, settings, spare=False)
     async with session.lock:
+        _system_text, first = transcript(payload)
+        await _send(session, first, _images(last.get("content")) if last else [])
+        session.user_fps = fps
+        asyncio.get_running_loop().create_task(_keep_spare(account, payload, settings))
         async for chunk in _turn(session, settings):
             yield chunk
 
@@ -449,6 +652,8 @@ async def complete(account: Account, payload: dict[str, Any], settings: Settings
     from aiswap.chatgpt import _obj  # noqa: PLC0415
 
     text: list[str] = []
+    thinking: list[str] = []
+    signature = ""
     calls: list[dict[str, Any]] = []
     finish = "stop"
     usage: dict[str, Any] | None = None
@@ -459,6 +664,10 @@ async def complete(account: Account, payload: dict[str, Any], settings: Settings
             delta = choice.delta
             if getattr(delta, "content", None):
                 text.append(delta.content)
+            if getattr(delta, "reasoning_content", None):
+                thinking.append(delta.reasoning_content)
+            if getattr(delta, "reasoning_signature", None):
+                signature = delta.reasoning_signature
             for call in getattr(delta, "tool_calls", None) or []:
                 calls.append(
                     {
@@ -470,6 +679,9 @@ async def complete(account: Account, payload: dict[str, Any], settings: Settings
             if choice.finish_reason:
                 finish = choice.finish_reason
     message: dict[str, Any] = {"role": "assistant", "content": "".join(text) or None}
+    if thinking:
+        message["reasoning_content"] = "".join(thinking)
+        message["reasoning_signature"] = signature
     if calls:
         message["tool_calls"] = calls
     return _obj(

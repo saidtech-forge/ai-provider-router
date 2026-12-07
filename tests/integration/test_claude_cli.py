@@ -82,7 +82,7 @@ async def test_connect_creates_one_account_with_models_and_no_secret(app_client,
     assert subs["claude"]["status"] == "connected"
 
 
-async def test_requests_run_the_cli_with_every_tool_disabled(app_client, fake_cli):
+async def test_requests_run_the_cli_isolated_with_only_web_tools(app_client, fake_cli):
     client, sm = app_client
     await _connect(client)
 
@@ -116,9 +116,11 @@ async def test_requests_run_the_cli_with_every_tool_disabled(app_client, fake_cl
     assert len(calls) == 3
     for call in calls:
         argv = call["argv"]
-        assert argv[argv.index("--tools") + 1] == ""
-        assert argv[argv.index("--disallowedTools") + 1] == "mcp__*"
-        assert argv[argv.index("--max-turns") + 1] == "1"
+        assert argv[argv.index("--tools") + 1] == "WebSearch,WebFetch"  # Claude's own tools: web only, no files
+        assert argv[argv.index("--allowedTools") + 1] == "WebSearch,WebFetch"
+        assert "--strict-mcp-config" in argv and "--mcp-config" not in argv  # no tools offered, no MCP at all
+        assert argv[argv.index("--input-format") + 1] == "stream-json"
+        assert argv[argv.index("--setting-sources") + 1] == "project"
         assert "--no-session-persistence" in argv and "-p" in argv
         assert call["cwd_files"] == []  # an empty working directory: no project files, no CLAUDE.md
         assert call["ANTHROPIC_API_KEY"] is False and call["ANTHROPIC_BASE_URL"] is False
@@ -126,7 +128,7 @@ async def test_requests_run_the_cli_with_every_tool_disabled(app_client, fake_cl
     last = calls[2]
     assert last["system_prompt"] == "be brief"  # passed in a file, never on the command line
     assert "[user]\nfirst" in last["stdin"] and "[assistant]\nok" in last["stdin"]
-    assert last["stdin"].endswith("[user]\nsecond")
+    assert "[user]\nsecond\n\nContinue as the assistant" in last["stdin"]
     async with sm() as session:
         events = (await session.execute(select(UsageEvent))).scalars().all()
         assert len(events) == 3 and all(e.cost_micros == 0 for e in events)
@@ -154,7 +156,8 @@ async def test_tool_requests_are_served_by_the_plan_through_the_relay(app_client
 
     assert response.status_code == 200
     argv = _calls(fake_cli)[-1]["argv"]
-    assert "--mcp-config" in argv and argv[argv.index("--allowedTools") + 1] == "mcp__aiswap__*"
+    assert "--mcp-config" in argv
+    assert argv[argv.index("--allowedTools") + 1] == "WebSearch,WebFetch,mcp__aiswap__*"
     async with sm() as fresh:
         event = (await fresh.execute(select(UsageEvent))).scalars().one()
         assert json.loads(event.failover_chain) == [created["label"]]
@@ -196,13 +199,12 @@ async def test_a_second_claude_login_uses_its_own_config_dir(app_client, fake_cl
     assert verify.json()["ok"] is True
 
 
-def test_prompt_building_refuses_tools_and_empty_conversations():
-    with pytest.raises(claude_cli.UpstreamError) as tools:
-        claude_cli.build_prompt({"messages": [{"role": "user", "content": "x"}], "tools": [{"type": "function"}]})
-    assert tools.value.reason.startswith("error:")
+def test_first_message_building_refuses_empty_conversations():
+    from aiswap import relay
+
     with pytest.raises(claude_cli.UpstreamError):
-        claude_cli.build_prompt({"messages": [{"role": "system", "content": "only system"}]})
-    system, text = claude_cli.build_prompt(
+        relay.transcript({"messages": [{"role": "system", "content": "only system"}]})
+    system, text = relay.transcript(
         {"messages": [{"role": "user", "content": [{"type": "text", "text": "a"}, {"type": "image_url"}]}]}
     )
     assert (system, text) == ("You are a helpful assistant.", "a")

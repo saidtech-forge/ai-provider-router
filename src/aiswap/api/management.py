@@ -48,7 +48,10 @@ def _until_iso(remaining_s: int) -> str | None:
 
 
 def _account_view(account: Account, remaining: int = 0, cooldown_reason: str | None = None) -> dict[str, Any]:
+    from aiswap import plan_usage  # noqa: PLC0415
+
     return {
+        "plan_usage": plan_usage.view(account.id) if engine_mod.uses_claude_cli(account) else None,
         "cooldown_reason": cooldown_reason if remaining else None,
         "cooldown_until": _until_iso(remaining),
         "id": account.id,
@@ -148,7 +151,19 @@ async def subscriptions(request: Request) -> list[dict[str, Any]]:
             .all()
         )
     found = await asyncio.to_thread(subscriptions_mod.detect, providers)
-    return [item.as_dict() for item in found]
+    from aiswap import cli_watch  # noqa: PLC0415
+
+    check = await cli_watch.last_check(state.session_factory)
+    return [{**item.as_dict(), "check": check if item.id == "claude" and check else None} for item in found]
+
+
+@router.post("/subscriptions/claude/check")
+async def claude_check(request: Request) -> dict[str, Any]:
+    """Run the plan-session self-test now (one small request on the cheapest model)."""
+    from aiswap import cli_watch  # noqa: PLC0415
+
+    state = _state(request)
+    return await cli_watch.check(state.session_factory, state.settings, force=True)
 
 
 class ClaudeConnectIn(BaseModel):
@@ -840,6 +855,7 @@ def _settings_view(settings: Settings) -> dict[str, Any]:
         },
         "cooldown_default_s": settings.cooldown_default_s,
         "refresh_schedule_hours": settings.refresh_schedule_hours,
+        "plan_web_tools": settings.plan_web_tools,
     }
 
 

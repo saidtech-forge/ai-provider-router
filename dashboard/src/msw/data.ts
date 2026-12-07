@@ -95,6 +95,14 @@ export const accounts: Account[] = [
     cooldown_reason: 'quota',
     cooldown_remaining_s: 207_480,
     cooldown_until: '2026-12-09T00:01:00+00:00',
+    plan_usage: {
+      status: 'allowed',
+      at: '2026-12-07T15:00:00+00:00',
+      windows: {
+        five_hour: { utilization: 0.13, resets_at: '2026-12-07T19:00:00+00:00', status: 'allowed' },
+        seven_day: { utilization: 0.44, resets_at: '2026-12-09T00:00:00+00:00', status: 'allowed' },
+      },
+    },
     tos_ack: false,
     quotas: [{ kind: 'rpm', limit_value: 500, on_breach: 'disable' }],
   },
@@ -285,6 +293,7 @@ export const settings: Settings = {
   port: 8787,
   locale: 'en',
   retention_days: 90,
+  plan_web_tools: true,
   chain_depth: 5,
   timeouts: { connect_s: 10, first_byte_s: 60, idle_s: 60 },
 }

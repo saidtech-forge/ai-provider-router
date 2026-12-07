@@ -37,6 +37,13 @@ def _tool_result_text(block: dict[str, Any]) -> str:
     return f"[error] {text}" if block.get("is_error") else text
 
 
+def _cached(part: dict[str, Any], block: dict[str, Any]) -> dict[str, Any]:
+    """Keep the client's prompt-cache marker (Claude Code sets them) so an Anthropic key gets cache hits."""
+    if isinstance(block.get("cache_control"), dict):
+        return {**part, "cache_control": block["cache_control"]}
+    return part
+
+
 def _convert_message(message: dict[str, Any]) -> list[dict[str, Any]]:
     role = message.get("role", "user")
     content = message.get("content")
@@ -50,11 +57,11 @@ def _convert_message(message: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         kind = block.get("type")
         if kind == "text":
-            parts.append({"type": "text", "text": block.get("text", "")})
+            parts.append(_cached({"type": "text", "text": block.get("text", "")}, block))
         elif kind == "image":
             url = _image_url(block)
             if url:
-                parts.append({"type": "image_url", "image_url": {"url": url}})
+                parts.append(_cached({"type": "image_url", "image_url": {"url": url}}, block))
         elif kind == "tool_use":
             tool_calls.append(
                 {
@@ -65,17 +72,20 @@ def _convert_message(message: dict[str, Any]) -> list[dict[str, Any]]:
             )
         elif kind == "tool_result":
             tool_results.append(block)
-    has_image = any(p["type"] == "image_url" for p in parts)
-    body: str | list[dict[str, Any]] = parts if has_image else "".join(p["text"] for p in parts)
+    keep_list = any(p["type"] == "image_url" or "cache_control" in p for p in parts)
+    body: str | list[dict[str, Any]] = parts if keep_list else "".join(p["text"] for p in parts)
     if role == "assistant":
         assistant: dict[str, Any] = {"role": "assistant", "content": body or None}
         if tool_calls:
             assistant["tool_calls"] = tool_calls
         return [assistant]
-    converted = [
-        {"role": "tool", "tool_call_id": r.get("tool_use_id", ""), "content": _tool_result_text(r)}
-        for r in tool_results
-    ]
+    converted: list[dict[str, Any]] = []
+    for result in tool_results:
+        result_text = _tool_result_text(result)
+        content_out: str | list[dict[str, Any]] = result_text
+        if isinstance(result.get("cache_control"), dict):
+            content_out = [_cached({"type": "text", "text": result_text}, result)]
+        converted.append({"role": "tool", "tool_call_id": result.get("tool_use_id", ""), "content": content_out})
     if body:
         converted.append({"role": "user", "content": body})
     return converted
@@ -83,17 +93,35 @@ def _convert_message(message: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _convert_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
-        {
-            "type": "function",
-            "function": {
-                "name": tool["name"],
-                "description": tool.get("description", ""),
-                "parameters": tool["input_schema"],
+        _cached(
+            {
+                "type": "function",
+                "function": {
+                    "name": tool["name"],
+                    "description": tool.get("description", ""),
+                    "parameters": tool["input_schema"],
+                },
             },
-        }
+            tool,
+        )
         for tool in tools
         if isinstance(tool, dict) and tool.get("name") and "input_schema" in tool
     ]
+
+
+THINKING_BUDGET_EFFORT = ((4_000, "low"), (16_000, "medium"), (48_000, "high"))
+
+
+def _effort(body: dict[str, Any]) -> str | None:
+    """Anthropic `output_config.effort`, or a `thinking` budget, as an OpenAI-style reasoning_effort."""
+    configured = (body.get("output_config") or {}).get("effort")
+    if configured:
+        return str(configured)
+    thinking = body.get("thinking") or {}
+    if thinking.get("type") == "enabled" and isinstance(thinking.get("budget_tokens"), int):
+        budget = thinking["budget_tokens"]
+        return next((level for limit, level in THINKING_BUDGET_EFFORT if budget <= limit), "max")
+    return None
 
 
 def anthropic_request_to_payload(body: dict[str, Any]) -> dict[str, Any]:
@@ -101,11 +129,17 @@ def anthropic_request_to_payload(body: dict[str, Any]) -> dict[str, Any]:
     messages: list[dict[str, Any]] = []
     system = body.get("system")
     if system:
-        text = system if isinstance(system, str) else "\n\n".join(
-            b.get("text", "") for b in system if isinstance(b, dict) and b.get("type") == "text"
+        blocks = (
+            [b for b in system if isinstance(b, dict) and b.get("type") == "text"] if isinstance(system, list) else []
         )
-        if text:
-            messages.append({"role": "system", "content": text})
+        if any("cache_control" in b for b in blocks):
+            messages.append(
+                {"role": "system", "content": [_cached({"type": "text", "text": b.get("text", "")}, b) for b in blocks]}
+            )
+        else:
+            text = system if isinstance(system, str) else "\n\n".join(b.get("text", "") for b in blocks)
+            if text:
+                messages.append({"role": "system", "content": text})
     for message in body.get("messages", []):
         messages.extend(_convert_message(message))
     payload: dict[str, Any] = {
@@ -118,6 +152,9 @@ def anthropic_request_to_payload(body: dict[str, Any]) -> dict[str, Any]:
             payload[key] = body[key]
     if body.get("stop_sequences"):
         payload["stop"] = body["stop_sequences"]
+    level = _effort(body)
+    if level:
+        payload["reasoning_effort"] = level
     tools = _convert_tools(body.get("tools") or [])
     if tools:
         payload["tools"] = tools
@@ -144,14 +181,16 @@ def _tool_input(arguments: Any) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def response_to_anthropic_message(
-    response: Any, requested_model: str, usage: dict[str, int]
-) -> dict[str, Any]:
+def response_to_anthropic_message(response: Any, requested_model: str, usage: dict[str, int]) -> dict[str, Any]:
     blocks: list[dict[str, Any]] = []
     raw_stop: Any = None
     try:
         choice = response.choices[0]
         raw_stop = choice.finish_reason
+        thinking = getattr(choice.message, "reasoning_content", None)
+        if isinstance(thinking, str) and thinking:
+            signature = getattr(choice.message, "reasoning_signature", None) or ""
+            blocks.append({"type": "thinking", "thinking": thinking, "signature": signature})
         content = choice.message.content
         if isinstance(content, str) and content:
             blocks.append({"type": "text", "text": content})
@@ -176,12 +215,19 @@ def response_to_anthropic_message(
         "content": blocks,
         "stop_reason": STOP_REASON_MAP.get(str(raw_stop), "end_turn"),
         "stop_sequence": None,
-        "usage": {
-            "input_tokens": usage.get("tokens_in", 0),
-            "output_tokens": usage.get("tokens_out", 0),
-            "cache_read_input_tokens": usage.get("cache_read", 0),
-            "cache_creation_input_tokens": usage.get("cache_write", 0),
-        },
+        "usage": anthropic_usage(usage),
+    }
+
+
+def anthropic_usage(usage: dict[str, int] | None) -> dict[str, int]:
+    """Anthropic counts input without the cached part; the ledger's tokens_in includes it."""
+    usage = usage or {}
+    read, write = usage.get("cache_read", 0), usage.get("cache_write", 0)
+    return {
+        "input_tokens": max(0, usage.get("tokens_in", 0) - read - write),
+        "output_tokens": usage.get("tokens_out", 0),
+        "cache_read_input_tokens": read,
+        "cache_creation_input_tokens": write,
     }
 
 
@@ -329,11 +375,22 @@ class AnthropicStreamAdapter:
         )
         return events
 
+    def _delta(self, delta: dict[str, Any]) -> str:
+        return _sse("content_block_delta", {"type": "content_block_delta", "index": self._index, "delta": delta})
+
     def feed(self, chunk: Any) -> list[str]:
         delta, finish = _choice_delta(chunk)
         if delta is None:
             return []
         events: list[str] = []
+        thinking = getattr(delta, "reasoning_content", None)
+        if isinstance(thinking, str) and thinking:
+            if self._open != "thinking":
+                events += self._start("thinking", {"type": "thinking", "thinking": ""})
+            events.append(self._delta({"type": "thinking_delta", "thinking": thinking}))
+        signature = getattr(delta, "reasoning_signature", None)
+        if isinstance(signature, str) and signature and self._open == "thinking":
+            events.append(self._delta({"type": "signature_delta", "signature": signature}))
         text = getattr(delta, "content", None)
         if isinstance(text, str) and text:
             if self._open != "text":
@@ -386,10 +443,7 @@ class AnthropicStreamAdapter:
         message_delta = {
             "type": "message_delta",
             "delta": {"stop_reason": STOP_REASON_MAP.get(str(self._finish), "end_turn"), "stop_sequence": None},
-            "usage": {
-                "input_tokens": (usage or {}).get("tokens_in", 0),
-                "output_tokens": (usage or {}).get("tokens_out", 0),
-            },
+            "usage": anthropic_usage(usage),
         }
         events.append(_sse("message_delta", message_delta))
         events.append(_sse("message_stop", {"type": "message_stop"}))

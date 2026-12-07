@@ -29,11 +29,6 @@ def uses_claude_cli(account: Account) -> bool:
     return account.kind == "oauth_subscription" and account.provider == "claude-cli"
 
 
-def needs_relay(payload: dict[str, Any]) -> bool:
-    """Agent traffic: tools offered, or tool results in the conversation."""
-    return bool(payload.get("tools")) or any(m.get("role") == "tool" for m in payload.get("messages", []))
-
-
 def resolve_served_model(account: Account, requested_model: str) -> str:
     """LiteLLM model id for the account. Custom base URLs speak raw OpenAI-compatible names."""
     if account.base_url_override:
@@ -56,12 +51,25 @@ FORWARDED_PARAMS = (
     "seed",
     "presence_penalty",
     "frequency_penalty",
+    "reasoning_effort",
 )
+
+
+def _without_cache_markers(value: Any) -> Any:
+    """Prompt-cache markers (`cache_control`) are Anthropic's; other providers cache by prefix on their own."""
+    if isinstance(value, dict):
+        return {k: _without_cache_markers(v) for k, v in value.items() if k != "cache_control"}
+    if isinstance(value, list):
+        return [_without_cache_markers(v) for v in value]
+    return value
 
 
 def _call_kwargs(account: Account, api_key: str, payload: dict[str, Any], settings: Settings) -> dict[str, Any]:
     model = resolve_served_model(account, str(payload.get("model", "")))
     messages = payload.get("messages", [])
+    if account.provider != "anthropic" or account.base_url_override:
+        messages = _without_cache_markers(messages)
+        payload = {**payload, "tools": _without_cache_markers(payload.get("tools"))}
     kwargs: dict[str, Any] = {
         "model": model,
         "messages": messages,
@@ -127,10 +135,12 @@ def usage_from_response(response: Any) -> dict[str, int] | None:
     usage = getattr(response, "usage", None)
     if usage is None:
         return None
-    prompt = int(getattr(usage, "prompt_tokens", 0) or 0)
+    prompt = int(getattr(usage, "prompt_tokens", 0) or 0)  # total input, cached tokens included
     completion = int(getattr(usage, "completion_tokens", 0) or 0)
-    cache_read = int(getattr(usage, "prompt_tokens_details", None) and (getattr(usage.prompt_tokens_details, "cached_tokens", 0) or 0) or 0)  # noqa: E501
-    return {"tokens_in": prompt, "tokens_out": completion, "cache_read": cache_read, "cache_write": 0}
+    details = getattr(usage, "prompt_tokens_details", None)
+    cache_read = int(getattr(details, "cached_tokens", 0) or 0) if details is not None else 0
+    cache_write = int(getattr(usage, "cache_creation_input_tokens", 0) or 0)
+    return {"tokens_in": prompt, "tokens_out": completion, "cache_read": cache_read, "cache_write": cache_write}
 
 
 def estimate_tokens_in(messages: list[dict[str, Any]]) -> int:
@@ -157,9 +167,7 @@ class StreamHandle:
     usage: dict[str, int] | None = None
 
 
-async def open_stream(
-    account: Account, api_key: str, payload: dict[str, Any], settings: Settings
-) -> StreamHandle:
+async def open_stream(account: Account, api_key: str, payload: dict[str, Any], settings: Settings) -> StreamHandle:
     """Start a streaming attempt. Raises UpstreamError before any chunk (failover trigger)."""
     if uses_chatgpt(account):
         from aiswap import chatgpt  # noqa: PLC0415
@@ -167,10 +175,9 @@ async def open_stream(
         iterator = await chatgpt.open_stream(api_key, payload, settings)
         return StreamHandle(account=account, served_model=resolve_served_model(account, ""), iterator=iterator)
     if uses_claude_cli(account):
-        from aiswap import claude_cli, relay  # noqa: PLC0415
+        from aiswap import relay  # noqa: PLC0415
 
-        backend = relay if needs_relay(payload) else claude_cli
-        iterator = await backend.open_stream(account, payload, settings)
+        iterator = await relay.open_stream(account, payload, settings)
         return StreamHandle(account=account, served_model=resolve_served_model(account, ""), iterator=iterator)
     kwargs = _call_kwargs(account, api_key, payload, settings)
     kwargs["stream"] = True
@@ -182,9 +189,7 @@ async def open_stream(
     return StreamHandle(account=account, served_model=kwargs["model"], iterator=response)
 
 
-async def next_chunk(
-    handle: StreamHandle, settings: Settings, now_mono: float | None = None
-) -> Any:
+async def next_chunk(handle: StreamHandle, settings: Settings, now_mono: float | None = None) -> Any:
     """Await the next chunk enforcing first-byte and idle timeouts (FR-004)."""
     now = time.monotonic() if now_mono is None else now_mono
     if handle.first_byte_at is None:
@@ -243,9 +248,9 @@ async def complete_non_stream(
 
         response = await chatgpt.complete(api_key, payload, settings)
     elif uses_claude_cli(account):
-        from aiswap import claude_cli, relay  # noqa: PLC0415
+        from aiswap import relay  # noqa: PLC0415
 
-        response = await (relay if needs_relay(payload) else claude_cli).complete(account, payload, settings)
+        response = await relay.complete(account, payload, settings)
     else:
         kwargs = _call_kwargs(account, api_key, payload, settings)
         try:

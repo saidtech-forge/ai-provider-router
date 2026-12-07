@@ -57,6 +57,13 @@ export const handlers = [
     return ok({ attempt_id: 'attempt-1', authorize_url: 'about:blank' })
   }),
 
+  http.post('*/api/subscriptions/claude/check', () => {
+    const claude = subscriptions.find((s) => s.id === 'claude')
+    const record = { version: '2.1.337', ok: true, detail: 'tool round trip and answer in 4.2 s', at: '2026-12-07T15:10:00+00:00' }
+    if (claude) claude.check = record
+    return ok(record)
+  }),
+
   http.post('*/api/subscriptions/claude/connect', async ({ request }) => {
     const body = (await request.json()) as { acknowledge_terms?: boolean; config_dir?: string }
     ;(window.__claudeConnects ??= []).push(body)

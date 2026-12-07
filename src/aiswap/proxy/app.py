@@ -34,7 +34,7 @@ def _spa_response(state: AppState, asset_path: str | None) -> Response:
         return JSONResponse({"detail": "not found"}, status_code=404)
     html = (state.static_dir / "index.html").read_text(encoding="utf-8")
     token = state.spa_token() or ""
-    injection = f'<script>window.__AISWAP_TOKEN__={json.dumps(token)}</script>'
+    injection = f"<script>window.__AISWAP_TOKEN__={json.dumps(token)}</script>"
     html = html.replace("<head>", "<head>\n    " + injection, 1)
     # hashed asset names + no-cache shell: stale tabs always fetch the fresh bundle map
     return Response(html, media_type="text/html", headers={"Cache-Control": "no-cache"})
@@ -60,6 +60,11 @@ def create_app(state: AppState, scan_on_start: bool = False, enable_jobs: bool =
                 state.settings.refresh_schedule_hours,
                 state.settings.retention_days,
             )
+            import asyncio  # noqa: PLC0415
+
+            from aiswap import cli_watch  # noqa: PLC0415
+
+            tasks.append(asyncio.create_task(cli_watch.loop(state.session_factory, lambda: state.settings)))
         if scan_on_start:
             from aiswap.discovery import import_new  # noqa: PLC0415
             from aiswap.discovery import scan as pc_scan
@@ -78,14 +83,16 @@ def create_app(state: AppState, scan_on_start: bool = False, enable_jobs: bool =
                     )
                     await session.commit()
         yield
+        from aiswap import relay  # noqa: PLC0415
+
+        for session in list(relay.SESSIONS.values()):  # no claude processes outlive the gateway
+            relay._close(session)
         if tasks:
             from aiswap.service.jobs import stop_jobs  # noqa: PLC0415
 
             await stop_jobs(tasks)
 
-    app = FastAPI(
-        title="aiswap", version="0.1.0", docs_url=None, redoc_url=None, lifespan=lifespan
-    )
+    app = FastAPI(title="aiswap", version="0.1.0", docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state.gateway = state
 
     @app.exception_handler(GatewayError)

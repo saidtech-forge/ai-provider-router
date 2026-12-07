@@ -24,6 +24,19 @@ from aiswap.proxy.context import AppState, hash_token  # noqa: E402
 TOKEN = "test-proxy-token"  # noqa: S105
 
 
+@pytest.fixture(autouse=True)
+def _no_claude_processes_left():
+    """Claude plan sessions keep CLI processes alive between requests; none may outlive a test."""
+    from aiswap import plan_usage, relay  # noqa: PLC0415
+
+    yield
+    for session in list(relay.SESSIONS.values()):
+        relay._close(session)
+    relay.BY_CALL_ID.clear()
+    relay.LEARNED.clear()
+    plan_usage.USAGE.clear()
+
+
 @pytest.fixture()
 async def engine(tmp_path):
     eng = aiswap_db.create_db(tmp_path / "test.db")

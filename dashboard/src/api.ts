@@ -2,6 +2,7 @@ import type {
   Account,
   CapPut,
   CatalogModel,
+  CliCheck,
   ClientsResponse,
   DoctorResponse,
   LoginStart,
@@ -93,6 +94,7 @@ export const api = {
       method: 'POST',
       body: json(accountId ? { account_id: Number(accountId) } : {}),
     }),
+  claudeCheck: () => request<CliCheck>('/api/subscriptions/claude/check', { method: 'POST' }),
   claudeConnect: (body: { acknowledge_terms: boolean; config_dir?: string; oauth_token?: string }) =>
     request<Account>('/api/subscriptions/claude/connect', { method: 'POST', body: json(body) }),
   chatgptLoginStatus: (attemptId: string) =>

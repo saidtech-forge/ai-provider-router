@@ -26,16 +26,22 @@ class Prices:
     ) -> None:
         self.tokens_in = tokens_in or 0
         self.tokens_out = tokens_out or 0
-        self.cache_read = cache_read or 0
-        self.cache_write = cache_write or 0
+        # No published cache price: charge cached tokens like normal input rather than as free.
+        self.cache_read = self.tokens_in if cache_read is None else cache_read
+        self.cache_write = self.tokens_in if cache_write is None else cache_write
 
 
 def compute_cost_micros(
     prices: Prices, tokens_in: int, tokens_out: int, cache_read: int = 0, cache_write: int = 0
 ) -> int:
-    """Exact Decimal math; micro-USD with half-up rounding only at the final sub-micro step."""
+    """Exact Decimal math; micro-USD with half-up rounding only at the final sub-micro step.
+
+    `tokens_in` is the whole input as providers report it, cached tokens included; those are charged
+    at their own (cheaper read / dearer write) price instead of the normal input price.
+    """
+    uncached = max(0, tokens_in - cache_read - cache_write)
     total = (
-        Decimal(tokens_in) * Decimal(prices.tokens_in)
+        Decimal(uncached) * Decimal(prices.tokens_in)
         + Decimal(tokens_out) * Decimal(prices.tokens_out)
         + Decimal(cache_read) * Decimal(prices.cache_read)
         + Decimal(cache_write) * Decimal(prices.cache_write)
@@ -104,9 +110,7 @@ CAP_KINDS = ("rpm", "daily_requests", "monthly_requests", "daily_usd", "monthly_
 
 async def _count_requests(session: AsyncSession, account_id: int, since: str) -> int:
     row = await session.execute(
-        select(func.count())
-        .select_from(UsageEvent)
-        .where(UsageEvent.account_id == account_id, UsageEvent.ts >= since)
+        select(func.count()).select_from(UsageEvent).where(UsageEvent.account_id == account_id, UsageEvent.ts >= since)
     )
     return int(row.scalar_one())
 
@@ -121,9 +125,7 @@ def _window_start(kind: str, now: datetime) -> str:
 
 async def check_caps(session: AsyncSession, account_id: int) -> list[AccountQuota]:
     """Return breached quotas for the account (rpm over a 60s window; daily/monthly UTC)."""
-    quotas = (
-        await session.execute(select(AccountQuota).where(AccountQuota.account_id == account_id))
-    ).scalars().all()
+    quotas = (await session.execute(select(AccountQuota).where(AccountQuota.account_id == account_id))).scalars().all()
     now = datetime.now(UTC)
     breached: list[AccountQuota] = []
     for quota in quotas:
