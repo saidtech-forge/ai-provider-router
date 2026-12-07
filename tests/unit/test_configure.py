@@ -149,10 +149,70 @@ def test_continue_configure_and_rollback(home):
     assert path.read_text(encoding="utf-8") == "name: mine\n"
 
 
+def test_opencode_titles_go_to_the_small_model_and_follow_it(home):
+    path = home / ".config" / "opencode" / "opencode.json"
+    result = cfg.configure_opencode(["glm-5.3", "claude-haiku-4-5"], ("claude-haiku-4-5", "flat-rate plan"))
+
+    assert "titles use aiswap/claude-haiku-4-5 (flat-rate plan)" in result
+    assert json.loads(path.read_text(encoding="utf-8"))["agents"] == {"title": {"model": "aiswap/claude-haiku-4-5"}}
+    assert cfg.sync_opencode(["glm-5.3", "claude-haiku-4-5"], ("claude-haiku-4-5", "flat-rate plan")) == ""
+
+    note = cfg.sync_opencode(["glm-5.3", "glm-4.5-flash"], ("glm-4.5-flash", "local server"))  # haiku is gone
+    assert "titles now use aiswap/glm-4.5-flash" in note
+    assert json.loads(path.read_text(encoding="utf-8"))["agents"] == {"title": {"model": "aiswap/glm-4.5-flash"}}
+
+    assert "titles follow the session's model again" in cfg.sync_opencode(["glm-5.3"], None)
+    assert "agents" not in json.loads(path.read_text(encoding="utf-8"))  # no empty husk left behind
+
+
+def test_opencode_never_touches_a_title_model_the_owner_chose(home):
+    path = home / ".config" / "opencode" / "opencode.json"
+    cfg.configure_opencode(["glm-5.3"], ("claude-haiku-4-5", "flat-rate plan"))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["agents"] = {"title": {"model": "zai/glm-5.3", "variant": "high"}, "summary": {"model": "zai/glm-5.3"}}
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    cfg.configure_opencode(["glm-5.3"], ("claude-haiku-4-5", "flat-rate plan"))
+    cfg.sync_opencode(["glm-5.3", "kimi-k3"], ("claude-haiku-4-5", "flat-rate plan"))
+
+    agents = json.loads(path.read_text(encoding="utf-8"))["agents"]
+    assert agents["title"] == {"model": "zai/glm-5.3", "variant": "high"}
+
+
+def test_opencode_rollback_removes_the_title_model_it_wrote_and_nothing_else(home):
+    path = home / ".config" / "opencode" / "opencode.json"
+    cfg.configure_opencode(["glm-5.3"], ("claude-haiku-4-5", "flat-rate plan"))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["agents"]["summary"] = {"model": "zai/glm-5.3"}
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    assert "rolled back opencode" in cfg.rollback_opencode()
+
+    after = json.loads(path.read_text(encoding="utf-8"))
+    assert after["agents"] == {"summary": {"model": "zai/glm-5.3"}} and "provider" not in after
+
+
+def test_claude_code_background_tasks_use_the_small_model(home, tmp_path):
+    project = tmp_path / "proj"
+    project.mkdir()
+
+    result = cfg.configure_claude_code([], project, "glm-5.3", ("glm-4.5-flash", "local server"))
+
+    env = json.loads((project / ".claude" / "settings.local.json").read_text(encoding="utf-8"))["env"]
+    assert env["ANTHROPIC_MODEL"] == "glm-5.3" and env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "glm-5.3"
+    assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "glm-4.5-flash"
+    assert "background tasks use glm-4.5-flash (local server)" in result
+
+    cfg.configure_claude_code([], project, "glm-5.3", ("glm-5.3", "flat-rate plan"))  # same as the main model
+    env = json.loads((project / ".claude" / "settings.local.json").read_text(encoding="utf-8"))["env"]
+    assert all(env[var] == "glm-5.3" for var in cfg.CLAUDE_MODEL_VARS)
+
+
 def test_cli_requires_a_scope_for_claude_code_and_rolls_back_all(home, monkeypatch):
     from aiswap import cli
 
     monkeypatch.setattr(cli, "_pools_for_config", lambda: ["glm-5.3"])
+    monkeypatch.setattr(cli, "_side_model", lambda option, main_model: None)
     runner = CliRunner()
     refused = runner.invoke(cli.app, ["configure", "claude-code"])
     assert refused.exit_code == 2 and "--project" in refused.output

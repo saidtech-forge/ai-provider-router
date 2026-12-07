@@ -11,7 +11,9 @@ Typer + Rich. `--locale en|ar` global flag (default from settings); errors to st
 | `aiswap accounts add|list|edit|enable|disable|remove|verify` | Account CRUD (AC-2); add prompts for key (hidden input) → keyring |
 | `aiswap pools list|set|remove|test` | `set <group> --order a,b,c --preferred a` (AC-3); `test` walks chain |
 | `aiswap usage show [--month|--day] [--group] [--account] [--client] [--json]` | Aggregates (AC-9); prints recent swap notices (AC-25) |
-| `aiswap caps set|list` | Quota per account (AC-8) |
+| `aiswap caps list` | Every cap with its account (AC-8) |
+| `aiswap caps set <id> --kind rpm\|daily_requests\|monthly_requests\|daily_usd\|monthly_usd --limit N [--on-breach demote\|disable]` | Cap an account: requests, or dollars for the usd kinds (`--limit 2` = $2); the account returns at once when the new cap no longer holds it |
+| `aiswap caps remove <id> <kind>` | Take one cap off |
 | `aiswap notifications list|read` | Center feed in terminal |
 | `aiswap clients` | Print config snippets per installed tool + limitation matrix (AC-18) |
 | `aiswap refresh` | Catalog refresh now (AC-11) |

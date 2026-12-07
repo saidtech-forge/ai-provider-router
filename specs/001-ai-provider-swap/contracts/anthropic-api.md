@@ -20,7 +20,7 @@ Response (stream): SSE `text/event-stream` with Anthropic event sequence:
 
 Request: the Messages shape (`max_tokens` not needed). Response `{"input_tokens": N}` — a local estimate, no provider call (Claude Code sizes its context with it).
 
-Terminal failure after streaming began → Anthropic `error` SSE event: `event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"aiswap: upstream stream interrupted"}}` (AC-19) — never a silent close.
+Terminal failure after streaming began → Anthropic `error` SSE event: `event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"aiswap: upstream stream interrupted"}}` (AC-19) — never a silent close. Keep-alive comments (`: keep-alive` every 15 s of silence) and reused answers (`x-aiswap-reused: hit`) work as in the OpenAI contract.
 
 Errors before any byte: Anthropic error envelope `{"type":"error","error":{"type": …, "message": …}}` with correct HTTP status:
 - 401 `authentication_error` (proxy token)

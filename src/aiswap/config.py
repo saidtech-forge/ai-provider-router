@@ -17,12 +17,19 @@ DEFAULTS: dict[str, Any] = {
     "chain_depth": 5,
     "timeout_connect_s": 10,
     "timeout_first_byte_s": 60,
-    "timeout_idle_s": 60,
+    # Longest silence allowed from a model that is still working. Some servers hold back a whole tool call
+    # while they write it (measured on z.ai: a 9 KB edit arrived as one piece after 50 s of silence).
+    "timeout_idle_s": 300,
     "cooldown_default_s": 60,
     "refresh_schedule_hours": 24,
     "proxy_token_hash": "",
     "plan_web_tools": True,  # Claude plan sessions may use Claude's own web search and fetch
+    "cache_ttl_1h": True,  # Anthropic keys keep the prompt cache an hour, not five minutes (writes cost 2x, not 1.25x)
+    "reuse_minutes": 10,  # an identical tool-less request inside this window gets the earlier answer back; 0 = off
+    "small_model": "",  # model for side tasks such as titles and summaries; empty = the cheapest flat-rate one
 }
+
+BOOL_SETTINGS = ("plan_web_tools", "cache_ttl_1h")
 
 
 @dataclass(frozen=True)
@@ -38,15 +45,22 @@ class Settings:
     refresh_schedule_hours: int = DEFAULTS["refresh_schedule_hours"]
     proxy_token_hash: str = DEFAULTS["proxy_token_hash"]
     plan_web_tools: bool = DEFAULTS["plan_web_tools"]
+    cache_ttl_1h: bool = DEFAULTS["cache_ttl_1h"]
+    reuse_minutes: int = DEFAULTS["reuse_minutes"]
+    small_model: str = DEFAULTS["small_model"]
 
     @staticmethod
     def _coerce(key: str, value: Any) -> Any:  # type: ignore[misc]  # noqa: PLR0911
-        if key == "plan_web_tools":
+        if key in BOOL_SETTINGS:
             if isinstance(value, str):
                 return value.strip().lower() in {"1", "true", "yes", "on"}
             return bool(value)
         if key == "port":
             return max(1, min(65535, int(value)))
+        if key == "reuse_minutes":
+            return max(0, int(value))
+        if key == "small_model":
+            return str(value).strip()[:128]
         if key in {
             "retention_days",
             "chain_depth",

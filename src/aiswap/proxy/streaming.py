@@ -8,17 +8,29 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
 
-from fastapi.responses import JSONResponse
+from fastapi import Request, Response
+from fastapi.responses import JSONResponse, StreamingResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aiswap import catalog, engine, ledger, router, secrets
+from aiswap.answers import (
+    Answer,
+    AnswerCache,
+    chunk_to_dict,
+    chunks_from_completion,
+    completion_from_chunks,
+    replay,
+    reuse_key,
+)
 from aiswap.config import Settings
 from aiswap.models import Account, CatalogEntry
 from aiswap.notifier import swap_notification
 from aiswap.proxy.errors import ProtocolErrors
-from aiswap.proxy.translate import adapter_for, response_to_anthropic_message
+from aiswap.proxy.translate import SSE_KEEPALIVE, adapter_for, choice_finish, response_to_anthropic_message
 
 COOLDOWN_REASONS = {"rate_limit", "quota", "timeout", "first_byte"}
+REUSED_HEADERS = {"cache-control": "no-cache", "x-aiswap-reused": "hit"}
 
 
 class GatewayError(Exception):
@@ -34,16 +46,42 @@ class RequestMeta:
     request_id: str
 
 
-async def prices_for(session: AsyncSession, account: Account, served_model: str) -> ledger.Prices:
-    model_id = served_model.split("/", 1)[-1]
-    entry = await session.get(CatalogEntry, (catalog.catalog_key(account), model_id))
-    if entry is None:
+PRICE_FIELDS = ("price_in_micros", "price_out_micros")
+
+
+async def _dearest_prices(session: AsyncSession, key: str) -> ledger.Prices:
+    """Stand-in for a model with no price of its own: the account's dearest known price of each kind."""
+    listed = select(CatalogEntry).where(CatalogEntry.provider == key, CatalogEntry.status != "retired")
+    rows = (await session.execute(listed)).scalars().all()
+    if not any(row.price_in_micros is not None for row in rows):
         return ledger.Prices()
-    return ledger.Prices(
-        tokens_in=entry.price_in_micros,
-        tokens_out=entry.price_out_micros,
-        cache_read=entry.cache_read_price_micros,
-        cache_write=entry.cache_write_price_micros,
+    dearest = {field: max(getattr(row, field) or 0 for row in rows) for field in PRICE_FIELDS}
+    return ledger.Prices(dearest["price_in_micros"], dearest["price_out_micros"], assumed=True)
+
+
+async def prices_for(session: AsyncSession, account: Account, served_model: str) -> ledger.Prices:
+    """What the account is charged for the model. A pay-per-token account's model with no known price is
+    counted at the account's dearest known price, so a spend cap still sees it (a flat plan has no per-token
+    price to stand in)."""
+    key = catalog.catalog_key(account)
+    entry = await session.get(CatalogEntry, (key, served_model.split("/", 1)[-1]))
+    if entry is not None and entry.price_in_micros is not None:
+        return ledger.Prices(
+            entry.price_in_micros, entry.price_out_micros, entry.cache_read_price_micros, entry.cache_write_price_micros
+        )
+    if account.kind == "oauth_subscription":
+        return ledger.Prices()
+    return await _dearest_prices(session, key)
+
+
+def cost_of(prices: ledger.Prices, usage: dict[str, int]) -> int:
+    return ledger.compute_cost_micros(
+        prices,
+        usage.get("tokens_in", 0),
+        usage.get("tokens_out", 0),
+        usage.get("cache_read", 0),
+        usage.get("cache_write", 0),
+        usage.get("cache_write_1h", 0),
     )
 
 
@@ -53,10 +91,12 @@ class ChainRunner:
         session_factory: async_sessionmaker,
         settings: Settings,
         meta: RequestMeta,
+        reuse: AnswerCache | None = None,
     ) -> None:
         self.session_factory = session_factory
         self.settings = settings
         self.meta = meta
+        self.reuse = reuse
         self.errors = ProtocolErrors(meta.protocol)
 
     async def _api_key_for(self, session: AsyncSession, account: Account) -> str | None:
@@ -88,8 +128,99 @@ class ChainRunner:
             return None
         return secrets.get_secret(key_ref)
 
+    def _reuse_key(self, payload: dict[str, Any]) -> str | None:
+        return reuse_key(payload) if self.reuse is not None and self.settings.reuse_minutes else None
+
+    async def _spend_cap_hit(
+        self, session: AsyncSession, account: Account, payload: dict[str, Any], model: str
+    ) -> str | None:
+        """The dollar cap this request's input would use up, or None when it fits or the account has none.
+
+        A cap is otherwise checked between requests, so one huge prompt could still overshoot it.
+        """
+        headroom = await ledger.usd_cap_headroom(session, account.id)
+        if headroom is None:
+            return None
+        kind, left = headroom
+        prices = await prices_for(session, account, engine.resolve_served_model(account, model))
+        projected = ledger.compute_cost_micros(prices, engine.estimate_tokens_in(payload.get("messages", [])), 0)
+        return kind if projected >= left else None
+
+    def _remember(
+        self,
+        key: str | None,
+        data: dict[str, Any],
+        chunks: list[dict[str, Any]],
+        usage: dict[str, int],
+        account_id: int,
+        served_model: str,
+        latency_ms: int,
+        estimated: bool,
+    ) -> None:
+        """Keep a complete answer for the next identical request (a truncated one gets a fresh try)."""
+        if key is None or self.reuse is None or (data.get("choices") or [{}])[0].get("finish_reason") != "stop":
+            return
+        plain = json.loads(json.dumps(data, ensure_ascii=False, default=str))
+        answer = Answer(plain, chunks, usage, estimated, account_id, served_model, latency_ms)
+        self.reuse.put(key, answer, self.settings.reuse_minutes * 60)
+
+    async def reusable(self, payload: dict[str, Any]) -> Answer | None:
+        """The earlier answer to this exact request, when reuse is on and it is still fresh."""
+        if self.reuse is None or not self.settings.reuse_minutes:
+            return None
+        key = reuse_key(payload)
+        return self.reuse.get(key) if key else None
+
+    async def _record_reused(self, answer: Answer, model: str) -> None:
+        session = self.session_factory()
+        try:
+            if await session.get(Account, answer.account_id) is None:
+                return
+            await ledger.record_usage(
+                session,
+                request_id=self.meta.request_id,
+                account_id=answer.account_id,
+                pool=model,
+                requested_model=model,
+                served_model=answer.served_model,
+                tokens_in=0,
+                tokens_out=0,
+                cost_micros=0,
+                latency_ms=0,
+                status="reused",
+                estimated=False,
+                attempt_count=0,
+                failover_chain=[],
+                client_label=self.meta.client_label,
+            )
+            await session.commit()
+        finally:
+            await session.close()
+
+    async def reused(self, answer: Answer, payload: dict[str, Any]) -> dict[str, Any]:
+        model = str(payload.get("model", ""))
+        await self._record_reused(answer, model)
+        if self.meta.protocol == "anthropic":
+            return response_to_anthropic_message(replay(answer.data), model, answer.usage)
+        tokens_in, tokens_out = answer.usage.get("tokens_in", 0), answer.usage.get("tokens_out", 0)
+        counted = {"prompt_tokens": tokens_in, "completion_tokens": tokens_out, "total_tokens": tokens_in + tokens_out}
+        return {**answer.data, "model": model, "usage": answer.data.get("usage") or counted}
+
+    async def reused_stream(self, answer: Answer, payload: dict[str, Any]) -> AsyncIterator[str]:
+        model = str(payload.get("model", ""))
+        adapter = adapter_for(self.meta.protocol, model)
+        await self._record_reused(answer, model)
+        for line in adapter.first_events():
+            yield line
+        for chunk in answer.chunks:
+            for line in adapter.feed(replay(chunk)):
+                yield line
+        for line in adapter.final_events(answer.usage, estimated=answer.estimated):
+            yield line
+
     async def non_stream(self, payload: dict[str, Any]) -> dict[str, Any]:
         model = str(payload.get("model", ""))
+        reuse_key_ = self._reuse_key(payload)
         session = self.session_factory()
         try:
             await router.expire_cooldowns(session)
@@ -108,6 +239,10 @@ class ChainRunner:
                 if api_key is None:
                     reasons.append(f"{account.label}: missing credential")
                     continue
+                cap = await self._spend_cap_hit(session, account, payload, model)
+                if cap is not None:
+                    reasons.append(f"{account.label}: {cap} cap")
+                    continue
                 try:
                     response, usage = await engine.complete_non_stream(
                         account, api_key, payload, self.settings
@@ -122,13 +257,7 @@ class ChainRunner:
                 latency = usage.pop("_latency_ms", 0)
                 estimated = bool(usage.pop("estimated", False))
                 prices = await prices_for(session, account, served_model)
-                cost = ledger.compute_cost_micros(
-                    prices,
-                    usage.get("tokens_in", 0),
-                    usage.get("tokens_out", 0),
-                    usage.get("cache_read", 0),
-                    usage.get("cache_write", 0),
-                )
+                cost = cost_of(prices, usage)
                 await ledger.record_usage(
                     session,
                     request_id=self.meta.request_id,
@@ -141,7 +270,7 @@ class ChainRunner:
                     cost_micros=cost,
                     latency_ms=latency,
                     status="ok",
-                    estimated=estimated,
+                    estimated=estimated or prices.assumed,
                     attempt_count=len(tried_ids),
                     failover_chain=chain_labels,
                     client_label=self.meta.client_label,
@@ -153,7 +282,11 @@ class ChainRunner:
                         session, preferred_label or chain_labels[0], account.label, "; ".join(reasons), model
                     )
                 await session.commit()
-                return self._shape_response(response, model, usage, account)
+                data = self._shape_response(response, model, usage, account)
+                self._remember(
+                    reuse_key_, data, chunks_from_completion(data), usage, account.id, served_model, latency, estimated
+                )
+                return data
             await self._notify_exhausted(session, model, chain_labels, reasons)
             await session.commit()
             raise GatewayError(
@@ -193,8 +326,10 @@ class ChainRunner:
 
     async def stream(self, payload: dict[str, Any]) -> AsyncIterator[str]:
         model = str(payload.get("model", ""))
+        reuse_key_ = self._reuse_key(payload)
         session = self.session_factory()
         adapter = adapter_for(self.meta.protocol, model)
+        collected: list[dict[str, Any]] = []
         try:
             await router.expire_cooldowns(session)
             entries = await router.resolve_pool(session, model)
@@ -203,6 +338,7 @@ class ChainRunner:
             reasons: list[str] = []
             preferred_label = await self._preferred_label(session, entries)
             started = time.monotonic()
+            handle: engine.StreamHandle | None = None
             while len(tried_ids) < self.settings.chain_depth:
                 account = await router.pick_account(session, entries, tried_ids, self.settings)
                 if account is None:
@@ -212,6 +348,10 @@ class ChainRunner:
                 api_key = await self._api_key_for(session, account)
                 if api_key is None:
                     reasons.append(f"{account.label}: missing credential")
+                    continue
+                cap = await self._spend_cap_hit(session, account, payload, model)
+                if cap is not None:
+                    reasons.append(f"{account.label}: {cap} cap")
                     continue
                 try:
                     handle = await engine.open_stream(account, api_key, payload, self.settings)
@@ -224,19 +364,32 @@ class ChainRunner:
 
                 # ---- committed from here: no more failover (FR-003) ----
                 sent_first = False
+                finished = False
                 usage: dict[str, int] | None = None
                 interrupted: str | None = None
                 try:
                     while True:
-                        chunk = await engine.next_chunk(handle, self.settings)
+                        try:
+                            chunk = await engine.next_chunk(handle, self.settings)
+                        except engine.UpstreamError as exc:
+                            if finished and exc.reason == "idle":
+                                chunk = None  # the answer is complete; the upstream only failed to say goodbye
+                            else:
+                                raise
                         if chunk is None:
                             break  # natural end of upstream stream
+                        if chunk is engine.KEEPALIVE:
+                            yield SSE_KEEPALIVE
+                            continue
                         if not sent_first:
                             for line in adapter.first_events():
                                 yield line
                             sent_first = True
                         for line in adapter.feed(chunk):
                             yield line
+                        if reuse_key_ is not None:
+                            collected.append(chunk_to_dict(chunk))
+                        finished = finished or bool(choice_finish(chunk))
                         chunk_usage = getattr(chunk, "usage", None)
                         if chunk_usage is not None and int(getattr(chunk_usage, "total_tokens", 0) or 0):
                             usage = engine.usage_from_response(chunk)
@@ -248,8 +401,6 @@ class ChainRunner:
                             session, account, account.provider, exc.headers, self.settings, exc.reason
                         )
                         continue
-                    for line in adapter.terminal_error_events(interrupted):
-                        yield line
                     estimated_usage = {
                         "tokens_in": engine.estimate_tokens_in(payload.get("messages", [])),
                         "tokens_out": engine.estimate_tokens_from_chars(handle.chars_out),
@@ -258,11 +409,7 @@ class ChainRunner:
                     }
                     served_model = engine.resolve_served_model(account, model)
                     prices = await prices_for(session, account, served_model)
-                    cost = ledger.compute_cost_micros(
-                        prices,
-                        estimated_usage["tokens_in"],
-                        estimated_usage["tokens_out"],
-                    )
+                    cost = cost_of(prices, estimated_usage)
                     await ledger.record_usage(
                         session,
                         request_id=self.meta.request_id,
@@ -289,6 +436,10 @@ class ChainRunner:
                             model,
                         )
                     await session.commit()
+                    # The row goes to the ledger before the error goes to the client: a client that hangs up on
+                    # the error must not take the record with it.
+                    for line in adapter.terminal_error_events(interrupted):
+                        yield line
                     return
 
                 for line in adapter.final_events(usage, estimated=usage is None):
@@ -301,13 +452,7 @@ class ChainRunner:
                     "cache_write": 0,
                 }
                 prices = await prices_for(session, account, served_model)
-                cost = ledger.compute_cost_micros(
-                    prices,
-                    final_usage.get("tokens_in", 0),
-                    final_usage.get("tokens_out", 0),
-                    final_usage.get("cache_read", 0),
-                    final_usage.get("cache_write", 0),
-                )
+                cost = cost_of(prices, final_usage)
                 await ledger.record_usage(
                     session,
                     request_id=self.meta.request_id,
@@ -320,7 +465,7 @@ class ChainRunner:
                     cost_micros=cost,
                     latency_ms=int((time.monotonic() - started) * 1000),
                     status="ok",
-                    estimated=usage is None,
+                    estimated=usage is None or prices.assumed,
                     attempt_count=len(tried_ids),
                     failover_chain=chain_labels,
                     client_label=self.meta.client_label,
@@ -330,6 +475,17 @@ class ChainRunner:
                         session, preferred_label or chain_labels[0], account.label, "; ".join(reasons), model
                     )
                 await session.commit()
+                if reuse_key_ is not None:
+                    self._remember(
+                        reuse_key_,
+                        completion_from_chunks(collected, model),
+                        collected,
+                        final_usage,
+                        account.id,
+                        served_model,
+                        int((time.monotonic() - started) * 1000),
+                        usage is None,
+                    )
                 return
             # exhausted before first byte: protocol-correct terminal error stream
             await self._notify_exhausted(session, model, chain_labels, reasons)
@@ -337,7 +493,24 @@ class ChainRunner:
             for line in adapter.terminal_error_events("no eligible account"):
                 yield line
         finally:
+            if handle is not None:
+                await engine.abort_stream(handle)  # a client that hung up must not leave the upstream waiting
             await session.close()
+
+
+def reuse_allowed(request: Request) -> bool:
+    """A caller may opt out per request, as with any HTTP cache: `Cache-Control: no-cache` or `x-aiswap-no-reuse`."""
+    return "x-aiswap-no-reuse" not in request.headers and request.headers.get("cache-control") != "no-cache"
+
+
+async def reused_response(
+    runner: ChainRunner, answer: Answer, payload: dict[str, Any], *, stream: bool = False
+) -> Response:
+    if payload.get("stream") or stream:
+        return StreamingResponse(
+            runner.reused_stream(answer, payload), media_type="text/event-stream", headers=REUSED_HEADERS
+        )
+    return JSONResponse(content=await runner.reused(answer, payload), headers=REUSED_HEADERS)
 
 
 def _served(account: Account, payload: dict[str, Any]) -> str:

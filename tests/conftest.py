@@ -74,6 +74,7 @@ def test_settings() -> Settings:
         timeout_idle_s=1,
         chain_depth=3,
         proxy_token_hash=hash_token(TOKEN),
+        reuse_minutes=0,  # tests that send the same request twice mean two real calls; reuse has its own tests
     )
 
 

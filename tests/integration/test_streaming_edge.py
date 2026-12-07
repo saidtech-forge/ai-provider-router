@@ -54,6 +54,58 @@ async def test_mid_stream_death_anthropic_error_event(app_client, session: Async
     assert "overloaded_error" in raw
 
 
+def _text_of(raw: str) -> str:
+    """The answer text inside an OpenAI-style SSE stream (keep-alive comments and [DONE] left out)."""
+    parts = []
+    for line in raw.splitlines():
+        if line.startswith("data:") and line[5:].strip() != "[DONE]":
+            choices = json.loads(line[5:]).get("choices") or [{}]
+            parts.append(choices[0].get("delta", {}).get("content") or "")
+    return "".join(parts)
+
+
+async def _stream(client, model: str) -> str:
+    response = await client.post(
+        "/v1/chat/completions",
+        json={"model": model, "messages": [{"role": "user", "content": "hi"}], "stream": True},
+    )
+    assert response.status_code == 200
+    return response.text
+
+
+async def test_a_quiet_model_writing_a_tool_call_keeps_the_stream_and_keeps_the_client_posted(
+    app_client, session: AsyncSession, mock_server
+):
+    """z.ai sends a whole tool argument in one piece after a long silence (measured: 50 s for 9 KB). The stream
+    must survive it, and the client must hear from the gateway meanwhile."""
+    client, _sm = app_client
+    await seed_account(session, mock_server, "acc-slow-args", "key-ok", 1, group="mock-slow-args")
+    await session.commit()
+
+    raw = await _stream(client, "mock-slow-args")
+
+    assert "aiswap_stream_interrupted" not in raw
+    assert _text_of(raw) == "hello" and raw.rstrip().endswith("data: [DONE]")
+    assert ": keep-alive" in raw  # 0.8 s of silence inside a 1 s idle budget: at least one keep-alive went out
+    event = (await session.execute(select(UsageEvent))).scalar_one()
+    assert event.status == "ok" and event.estimated is False
+
+
+async def test_silence_after_the_finish_reason_ends_the_stream_normally(app_client, session, mock_server):
+    """The answer is complete but the upstream never sends usage or closes: end cleanly, never with an error."""
+    client, _sm = app_client
+    await seed_account(session, mock_server, "acc-lingering", "key-ok", 1, group="mock-lingering-finish")
+    await session.commit()
+
+    raw = await _stream(client, "mock-lingering-finish")
+
+    assert "aiswap_stream_interrupted" not in raw
+    assert _text_of(raw) == "hello" and raw.rstrip().endswith("data: [DONE]")
+    assert '"finish_reason": "stop"' in raw
+    event = (await session.execute(select(UsageEvent))).scalar_one()
+    assert event.status == "ok" and event.estimated is True  # no usage arrived: counted, and flagged as counted
+
+
 async def test_stall_stream_terminates_with_protocol_error(engine, mock_server):
     """Stalled provider (no chunks within idle timeout) → protocol-native error, never a hang (AC-19)."""
     import httpx
@@ -80,6 +132,7 @@ async def test_stall_stream_terminates_with_protocol_error(engine, mock_server):
         )
     assert response.status_code == 200
     assert '"aiswap_stream_interrupted"' in response.text
+    assert ": keep-alive" in response.text  # the client was kept posted until the watchdog gave up
     async with sm() as session:
         events = (await session.execute(select(UsageEvent))).scalars().all()
         assert events

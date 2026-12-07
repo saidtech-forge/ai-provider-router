@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
+import httpx
 import litellm
 
 from aiswap.config import Settings
@@ -64,12 +66,28 @@ def _without_cache_markers(value: Any) -> Any:
     return value
 
 
+def _with_long_cache(value: Any) -> Any:
+    """Ask for an hour-long prompt cache where the app only asked for Anthropic's default five minutes."""
+    if isinstance(value, dict):
+        marker = value.get("cache_control")
+        out = {k: _with_long_cache(v) for k, v in value.items()}
+        if isinstance(marker, dict) and marker.get("type") == "ephemeral" and not marker.get("ttl"):
+            out["cache_control"] = {**marker, "ttl": "1h"}
+        return out
+    if isinstance(value, list):
+        return [_with_long_cache(v) for v in value]
+    return value
+
+
 def _call_kwargs(account: Account, api_key: str, payload: dict[str, Any], settings: Settings) -> dict[str, Any]:
     model = resolve_served_model(account, str(payload.get("model", "")))
     messages = payload.get("messages", [])
     if account.provider != "anthropic" or account.base_url_override:
         messages = _without_cache_markers(messages)
         payload = {**payload, "tools": _without_cache_markers(payload.get("tools"))}
+    elif settings.cache_ttl_1h:
+        messages = _with_long_cache(messages)
+        payload = {**payload, "tools": _with_long_cache(payload.get("tools"))}
     kwargs: dict[str, Any] = {
         "model": model,
         "messages": messages,
@@ -140,7 +158,16 @@ def usage_from_response(response: Any) -> dict[str, int] | None:
     details = getattr(usage, "prompt_tokens_details", None)
     cache_read = int(getattr(details, "cached_tokens", 0) or 0) if details is not None else 0
     cache_write = int(getattr(usage, "cache_creation_input_tokens", 0) or 0)
-    return {"tokens_in": prompt, "tokens_out": completion, "cache_read": cache_read, "cache_write": cache_write}
+    # Anthropic bills an hour-long cache write at twice the input price, a five-minute one at 1.25x.
+    split = getattr(details, "cache_creation_token_details", None) if details is not None else None
+    write_1h = int(getattr(split, "ephemeral_1h_input_tokens", 0) or 0) if split is not None else 0
+    return {
+        "tokens_in": prompt,
+        "tokens_out": completion,
+        "cache_read": cache_read,
+        "cache_write": cache_write,
+        "cache_write_1h": min(write_1h, cache_write),
+    }
 
 
 def estimate_tokens_in(messages: list[dict[str, Any]]) -> int:
@@ -165,6 +192,13 @@ class StreamHandle:
     first_byte_at: float | None = None
     chars_out: int = 0
     usage: dict[str, int] | None = None
+    last_chunk_at: float | None = None
+    pending: Any = None  # the __anext__() call being waited for; it keeps running while we send keep-alives
+    deadline: float = 0.0  # monotonic time at which the current wait gives up
+
+
+KEEPALIVE = object()  # returned by next_chunk when the upstream is quiet but its time is not up yet
+KEEPALIVE_S = 15.0
 
 
 async def open_stream(account: Account, api_key: str, payload: dict[str, Any], settings: Settings) -> StreamHandle:
@@ -182,6 +216,11 @@ async def open_stream(account: Account, api_key: str, payload: dict[str, Any], s
     kwargs = _call_kwargs(account, api_key, payload, settings)
     kwargs["stream"] = True
     kwargs["stream_options"] = {"include_usage": True}
+    # The HTTP read timeout is the time between two pieces of the answer: it must outlast the idle watchdog,
+    # or a model that is quietly writing a large tool call would be cut by the HTTP client first.
+    kwargs["timeout"] = httpx.Timeout(
+        settings.timeout_connect_s, read=settings.timeout_idle_s + KEEPALIVE_S, write=30.0, pool=30.0
+    )
     try:
         response = await litellm.acompletion(**kwargs)
     except Exception as exc:  # noqa: BLE001 — classified below
@@ -189,29 +228,59 @@ async def open_stream(account: Account, api_key: str, payload: dict[str, Any], s
     return StreamHandle(account=account, served_model=kwargs["model"], iterator=response)
 
 
-async def next_chunk(handle: StreamHandle, settings: Settings, now_mono: float | None = None) -> Any:
-    """Await the next chunk enforcing first-byte and idle timeouts (FR-004)."""
-    now = time.monotonic() if now_mono is None else now_mono
-    if handle.first_byte_at is None:
-        budget = settings.timeout_first_byte_s - (now - handle.started_at)
-    else:
-        budget = settings.timeout_idle_s
-    budget = max(0.1, budget)
+async def abort_stream(handle: StreamHandle) -> None:
+    """Give up on a stream whose upstream stopped answering: stop waiting for it and close it."""
     import asyncio  # noqa: PLC0415
 
+    if handle.pending is not None:
+        handle.pending.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await handle.pending
+        handle.pending = None
+    close = getattr(handle.iterator, "aclose", None)
+    if close is not None:
+        with contextlib.suppress(Exception):
+            await close()
+
+
+async def next_chunk(handle: StreamHandle, settings: Settings, now_mono: float | None = None) -> Any:
+    """Await the next chunk enforcing first-byte and idle timeouts (FR-004).
+
+    A model can be silent for minutes while it writes a large tool call, so while the upstream is quiet
+    but its time is not up this returns KEEPALIVE every few seconds instead of a chunk; the caller passes
+    a keep-alive on to its own client. The wait itself is never cut and restarted: that would break the
+    upstream iterator.
+    """
+    import asyncio  # noqa: PLC0415
+
+    now = time.monotonic() if now_mono is None else now_mono
+    if handle.first_byte_at is None:
+        budget, anchor, phase = settings.timeout_first_byte_s, handle.started_at, "first_byte"
+    else:
+        budget, anchor, phase = settings.timeout_idle_s, handle.last_chunk_at or now, "idle"
+    slice_s = max(0.05, min(KEEPALIVE_S, budget / 3))
+    if handle.pending is None:
+        handle.pending = asyncio.ensure_future(handle.iterator.__anext__())
+        handle.deadline = max(now + 0.1, anchor + budget)  # fixed for this wait: a keep-alive never pushes it out
+    left = handle.deadline - time.monotonic()
+    if left <= 0:
+        await abort_stream(handle)
+        raise UpstreamError(phase, {})
+    done, _ = await asyncio.wait({handle.pending}, timeout=min(left, slice_s))
+    if not done:
+        return KEEPALIVE
+    task, handle.pending = handle.pending, None
     try:
-        chunk = await asyncio.wait_for(handle.iterator.__anext__(), timeout=budget)
+        chunk = task.result()
     except StopAsyncIteration:
         return None  # natural end of stream — NOT an interruption
-    except TimeoutError as exc:
-        phase = "first_byte" if handle.first_byte_at is None else "idle"
-        raise UpstreamError(phase, {}) from exc
     except UpstreamError:
         raise
     except Exception as exc:  # noqa: BLE001 — mid-stream connection death → partial path
         raise _classify(exc) from exc
+    handle.last_chunk_at = time.monotonic()
     if handle.first_byte_at is None:
-        handle.first_byte_at = time.monotonic()
+        handle.first_byte_at = handle.last_chunk_at
     text = extract_text(chunk)
     if text:
         handle.chars_out += len(text)

@@ -9,6 +9,7 @@ from typing import Any
 
 from fastapi import Request
 
+from aiswap.answers import AnswerCache
 from aiswap.config import Settings
 from aiswap.proxy.errors import ProtocolErrors
 from aiswap.proxy.streaming import ChainRunner, RequestMeta
@@ -28,6 +29,7 @@ class AppState:
         self.settings = settings
         self.static_dir = static_dir
         self.jobs: list[Any] = []
+        self.reuse = AnswerCache()
         self._spa_token_fn = spa_token_fn
 
     def spa_token(self) -> str | None:
@@ -74,5 +76,5 @@ def runner_for(
     resolved_id = request_id or request.headers.get("x-request-id") or f"req_{pysecrets.token_hex(12)}"
     client_label = request.headers.get("x-client-label") or "unknown"
     meta = RequestMeta(protocol=protocol, client_label=client_label, request_id=resolved_id)
-    runner = ChainRunner(state.session_factory, state.settings, meta)
+    runner = ChainRunner(state.session_factory, state.settings, meta, reuse=state.reuse)
     return runner, ProtocolErrors(protocol), state

@@ -433,6 +433,7 @@ async def delete_account(request: Request, account_id: int, confirm: bool = Fals
         await session.delete(account)
         await audit(session, "dashboard", "accounts.remove", f"account:{account_id}", account.label)
         await session.commit()
+    state.reuse.forget_account(account_id)
     return {"deleted": account_id}
 
 
@@ -746,16 +747,17 @@ async def usage(
         events = (await session.execute(query)).scalars().all()
         unpriced = await _unpriced_models(session, events)
     buckets: dict[str, dict[str, int]] = {}
-    totals = {"requests": 0, "tokens_in": 0, "tokens_out": 0, "cost_micros": 0, "failovers": 0}
+    fields = ("requests", "tokens_in", "tokens_out", "cost_micros", "failovers", "reused")
+    totals: dict[str, int] = dict.fromkeys(fields, 0)
     for event in events:
         key = event.ts[:10] if aggregate == "day" else event.ts[:7]
-        bucket = buckets.setdefault(
-            key, {"requests": 0, "tokens_in": 0, "tokens_out": 0, "cost_micros": 0, "failovers": 0}
-        )
-        for field in ("requests", "tokens_in", "tokens_out", "cost_micros", "failovers"):
+        bucket = buckets.setdefault(key, dict.fromkeys(fields, 0))
+        for field in fields:
             value = 1 if field == "requests" else 0
             if field == "failovers":
                 value = max(0, event.attempt_count - 1)
+            elif field == "reused":
+                value = int(event.status == "reused")
             elif field == "tokens_in":
                 value = event.tokens_in
             elif field == "tokens_out":
@@ -856,6 +858,9 @@ def _settings_view(settings: Settings) -> dict[str, Any]:
         "cooldown_default_s": settings.cooldown_default_s,
         "refresh_schedule_hours": settings.refresh_schedule_hours,
         "plan_web_tools": settings.plan_web_tools,
+        "cache_ttl_1h": settings.cache_ttl_1h,
+        "reuse_minutes": settings.reuse_minutes,
+        "small_model": settings.small_model,
     }
 
 

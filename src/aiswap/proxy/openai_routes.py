@@ -11,6 +11,7 @@ from aiswap import catalog
 from aiswap import router as pool_router
 from aiswap.proxy.context import guard, runner_for
 from aiswap.proxy.errors import ProtocolErrors
+from aiswap.proxy.streaming import reuse_allowed, reused_response
 
 router = APIRouter(prefix="/v1", dependencies=[Depends(guard)])
 
@@ -36,6 +37,9 @@ async def preflight(request: Request, payload: dict[str, Any], errors: ProtocolE
 async def chat_completions(request: Request) -> Any:
     runner, errors, _state = runner_for(request, "openai")
     payload = await request.json()
+    hit = await runner.reusable(payload) if reuse_allowed(request) else None
+    if hit is not None:
+        return await reused_response(runner, hit, payload)
     preflight_error = await preflight(request, payload, errors)
     if preflight_error is not None:
         return preflight_error

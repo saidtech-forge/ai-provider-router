@@ -158,8 +158,8 @@ aiswap configure all --rollback   # take them out again
 
 | Tool | Configure | Roll back |
 |---|---|---|
-| **OpenCode** | `aiswap configure opencode` adds an `aiswap` provider to your existing `opencode.jsonc` / `opencode.json` (the V1 format, which every OpenCode version reads). Every routable model appears as `aiswap/<model>`; restart OpenCode. When models are added or retired, the list is updated by itself (a notification tells you; restart OpenCode to see it) | `aiswap configure opencode --rollback` |
-| **Claude Code** (CLI and VS Code extension), **per project** | `aiswap configure claude-code --project D:\path\to\project --model glm-5.3` writes `.claude/settings.local.json` and adds it to that project's `.gitignore`; reload the VS Code window, check with `/status` | `aiswap configure claude-code --project D:\path\to\project --rollback` |
+| **OpenCode** | `aiswap configure opencode` adds an `aiswap` provider to your existing `opencode.jsonc` / `opencode.json` (the V1 format, which every OpenCode version reads). Every routable model appears as `aiswap/<model>`; restart OpenCode. When models are added or retired, the list is updated by itself (a notification tells you; restart OpenCode to see it). Session titles go to the [side-task model](#7-usage-spend-and-caps) instead of the session's model | `aiswap configure opencode --rollback` |
+| **Claude Code** (CLI and VS Code extension), **per project** | `aiswap configure claude-code --project D:\path\to\project --model glm-5.3` writes `.claude/settings.local.json` and adds it to that project's `.gitignore`; reload the VS Code window, check with `/status`. Background tasks (titles, summaries) use the [side-task model](#7-usage-spend-and-caps); `--small-model none` keeps them on the main model | `aiswap configure claude-code --project D:\path\to\project --rollback` |
 | **Continue** | `aiswap configure continue` appends a managed block to `~/.continue/config.yaml` | `aiswap configure continue --rollback` |
 | **Cline / Roo / Kilo** | Manual (keys live in VS Code secret storage): provider "OpenAI Compatible", base URL `http://127.0.0.1:8787/v1`, your proxy token, any model id. `aiswap configure vscode` prints it | Switch the provider back |
 | **ChatGPT desktop / Claude Desktop chat** | Not possible: their endpoints are hard-wired | — |
@@ -227,18 +227,39 @@ zero commands** — swaps happen and are announced; you watch the dashboard when
 - **Dollar costs are estimates at the model's list price.** Prices come from the provider's own
   model list when it publishes them (OpenCode does, per model) and otherwise from LiteLLM's
   maintained price table (covers Claude and most GLM models). They are shown on the **Models**
-  page per 1M tokens. A model with no known price is listed on the Usage page as *unpriced*, and
-  its cost shows `$0` without being measured. A flat-rate plan (for example a coding plan) is
-  billed monthly by the provider, so its per-token estimate is an API-equivalent value, not a
-  charge. Rows where the provider did not report usage are flagged `estimated`. Cached input is
-  charged once, at its cache price (an unpublished cache price counts as the normal input price).
+  page per 1M tokens. A model with no known price is listed on the Usage page as *unpriced*. On a
+  pay-per-token account its cost is then counted at the account's dearest known price (an upper
+  bound, flagged `estimated`), so a spend cap still sees it; on a flat plan it costs nothing. A
+  flat-rate plan (for example a coding plan) is billed monthly by the provider, so its per-token
+  estimate is an API-equivalent value, not a charge. Rows where the provider did not report usage
+  are flagged `estimated`. Cached input is charged once, at its cache price (an unpublished cache
+  price counts as the normal input price).
 - **Prompt caching saves real money on API keys.** Claude Code marks what may be cached; the gateway
   passes those marks to an Anthropic key (other providers cache by themselves and never see them).
   Measured: the same 9,700-token prompt cost $0.0012 uncached and $0.0001 from cache.
-- **Caps** (dashboard → Accounts → caps, or API): `requests / minute`, `requests / day`,
+- **The cache lasts an hour, not five minutes** (Settings, on by default). Every mark the app sends
+  asks Anthropic for the hour-long cache, so a coffee break does not throw the cache away. An
+  hour-long write costs 2x the input price instead of 1.25x; a read costs the same 0.1x. The Usage
+  page charges both writes at their real prices.
+- **Side tasks run on a cheap model.** OpenCode's session titles and Claude Code's background tasks
+  used to run on your main model. `aiswap configure` now points them at the *side-task model*:
+  the cheapest model on a flat-rate plan, then on a local server, then the cheapest pay-per-token
+  one (the main model's own family first). Pick your own under dashboard → Settings → *model for
+  side tasks*. OpenCode's compaction summaries stay on the session's model.
+- **Identical answers are reused.** A request without tools that is exactly the same as one
+  answered in the last 10 minutes (Settings → *reuse identical answers*; 0 switches it off) gets
+  that answer back without a call: no tokens, cost `$0`, shown as `reused` on the Usage page.
+  Cut-off answers are never reused, and a caller can ask for a fresh one with
+  `Cache-Control: no-cache`.
+- **Caps** (dashboard → Accounts → caps, `aiswap caps set <id> --kind daily_usd --limit 2`, or
+  API): `requests / minute`, `requests / day`,
   `requests / month`, `spend / day (USD)` and `spend / month (USD)` (days and months are UTC).
   When a cap is hit the account is demoted or disabled (your choice) and you get an alert. **It
   returns by itself** when the window rolls over (checked every minute) and you get an alert.
+  A spend cap is also checked *before* a request goes out: when the input's estimated cost would
+  use up what is left, the account is skipped for that request (it is not switched off; a smaller
+  request may still fit). Measured on 6 Dec: three 720,000-token requests cost about $9 in 20
+  seconds.
   - A cap kind the gateway does not know (for example one saved by an earlier version of the
     dashboard) is shown as `not enforced` and never acts as a limit.
 - **An account with no balance** (the provider answers "insufficient balance", "credit balance is
@@ -286,6 +307,7 @@ the CLI follows the saved locale.
 | Tool gets 401 | Re-copy the proxy token (dashboard → Settings → copy) |
 | Tool gets 404 model_not_found | No enabled account lists that model: check the name against `GET /v1/models`, or run `aiswap refresh` |
 | 429 "all accounts cooling" | Everything is rate-limited; it recovers automatically (cooldowns) |
+| `upstream stream interrupted (idle)` | The model was silent longer than Settings → timeouts → *idle* (300 s). Some servers hold back a whole tool call while they write it: measured on z.ai, a 9 KB edit arrived as one piece after 50 s of silence. The gateway now keeps the stream open and sends the app a keep-alive every 15 s meanwhile. If you lowered *idle*, raise it again |
 | `doctor` shows keyring failure | Restart `aiswap serve` in your own user session (Credential Manager is per-user) |
 | `aiswap` not found after setup | Reopen the terminal, or ensure `%USERPROFILE%\.local\bin` is on PATH |
 | Dashboard blank | Rebuild SPA: `cd dashboard; npm run build` |

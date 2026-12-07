@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 from aiswap import engine
 from aiswap.proxy.context import guard, runner_for
 from aiswap.proxy.openai_routes import preflight
+from aiswap.proxy.streaming import reuse_allowed, reused_response
 from aiswap.proxy.translate import anthropic_request_to_payload
 
 router = APIRouter(prefix="/v1", dependencies=[Depends(guard)])
@@ -31,6 +32,9 @@ async def messages(request: Request) -> Any:
     if not body.get("max_tokens"):
         return errors.bad_request("max_tokens is required")
     payload = anthropic_request_to_payload(body)
+    hit = await runner.reusable(payload) if reuse_allowed(request) else None
+    if hit is not None:
+        return await reused_response(runner, hit, payload, stream=bool(body.get("stream")))
     preflight_error = await preflight(request, payload, errors)
     if preflight_error is not None:
         return preflight_error

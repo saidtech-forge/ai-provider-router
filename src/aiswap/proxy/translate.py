@@ -236,6 +236,17 @@ def _sse(event: object, data: dict[str, Any]) -> str:
     return f"{prefix}data: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+SSE_KEEPALIVE = ": keep-alive\n\n"  # an SSE comment: every client skips it, none times out while the model is quiet
+
+
+def choice_finish(chunk: Any) -> str | None:
+    """The finish reason a chunk carries, if any (None for deltas and usage-only chunks)."""
+    try:
+        return chunk.choices[0].finish_reason or None
+    except (AttributeError, IndexError):
+        return None
+
+
 def _choice_delta(chunk: Any) -> tuple[Any, str | None]:
     """(delta, finish_reason) of the first choice, or (None, None) for usage-only chunks."""
     try:

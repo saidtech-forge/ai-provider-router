@@ -23,28 +23,40 @@ class Prices:
         tokens_out: int | None = 0,
         cache_read: int | None = 0,
         cache_write: int | None = 0,
+        assumed: bool = False,
     ) -> None:
         self.tokens_in = tokens_in or 0
         self.tokens_out = tokens_out or 0
         # No published cache price: charge cached tokens like normal input rather than as free.
         self.cache_read = self.tokens_in if cache_read is None else cache_read
         self.cache_write = self.tokens_in if cache_write is None else cache_write
+        self.cache_write_1h = 2 * self.tokens_in  # Anthropic's hour-long cache write costs twice the input price
+        # The model has no price of its own and the account's dearest known price stands in for it.
+        self.assumed = assumed
 
 
 def compute_cost_micros(
-    prices: Prices, tokens_in: int, tokens_out: int, cache_read: int = 0, cache_write: int = 0
+    prices: Prices,
+    tokens_in: int,
+    tokens_out: int,
+    cache_read: int = 0,
+    cache_write: int = 0,
+    cache_write_1h: int = 0,
 ) -> int:
     """Exact Decimal math; micro-USD with half-up rounding only at the final sub-micro step.
 
     `tokens_in` is the whole input as providers report it, cached tokens included; those are charged
-    at their own (cheaper read / dearer write) price instead of the normal input price.
+    at their own (cheaper read / dearer write) price instead of the normal input price. Of the writes,
+    up to `cache_write_1h` tokens were written for an hour and cost more than the five-minute rest.
     """
+    long_write = min(cache_write_1h, cache_write)
     uncached = max(0, tokens_in - cache_read - cache_write)
     total = (
         Decimal(uncached) * Decimal(prices.tokens_in)
         + Decimal(tokens_out) * Decimal(prices.tokens_out)
         + Decimal(cache_read) * Decimal(prices.cache_read)
-        + Decimal(cache_write) * Decimal(prices.cache_write)
+        + Decimal(cache_write - long_write) * Decimal(prices.cache_write)
+        + Decimal(long_write) * Decimal(prices.cache_write_1h)
     ) / Decimal(PER)
     return int(total.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
@@ -145,3 +157,17 @@ async def monthly_spend_micros(session: AsyncSession, account_id: int) -> int:
     now = datetime.now(UTC)
     since = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
     return await _sum_cost(session, account_id, since)
+
+
+async def usd_cap_headroom(session: AsyncSession, account_id: int) -> tuple[str, int] | None:
+    """(kind, micro-USD left) of the tightest dollar cap in its current window; None when there is none."""
+    quotas = (await session.execute(select(AccountQuota).where(AccountQuota.account_id == account_id))).scalars().all()
+    now = datetime.now(UTC)
+    tightest: tuple[str, int] | None = None
+    for quota in quotas:
+        if not quota.kind.endswith("_usd") or quota.kind not in CAP_KINDS:
+            continue
+        left = quota.limit_value - await _sum_cost(session, account_id, _window_start(quota.kind, now))
+        if tightest is None or left < tightest[1]:
+            tightest = (quota.kind, left)
+    return tightest

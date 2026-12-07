@@ -20,6 +20,7 @@ declare global {
     __poolPuts?: unknown[]
     __poolFromModel?: unknown[]
     __capsPuts?: unknown[]
+    __settingsPatches?: unknown[]
     __createdAccounts?: unknown[]
     __logins?: unknown[]
     __claudeConnects?: unknown[]
@@ -269,6 +270,7 @@ export const handlers = [
 
   http.patch('*/api/settings', async ({ request }) => {
     const body = (await request.json()) as Partial<typeof settings>
+    ;(window.__settingsPatches ??= []).push(body)
     Object.assign(settings, body)
     return ok(settings)
   }),

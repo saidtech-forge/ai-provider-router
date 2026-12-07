@@ -90,6 +90,143 @@ def test_a_used_up_window_rests_the_plan_until_its_reset():
     assert plan_usage.seconds_until_reset_if_blocked(6) is None
 
 
+def test_anthropic_keys_ask_for_an_hour_long_cache():
+    payload = anthropic_request_to_payload(CLAUDE_CODE_STYLE)
+    markers = json.dumps(engine._call_kwargs(_account("anthropic"), "k", payload, Settings())["messages"])
+
+    assert markers.count('"ttl": "1h"') == 3  # the system prompt, the first message and the tool result
+    assert engine._call_kwargs(_account("anthropic"), "k", payload, Settings())["tools"][0]["cache_control"] == {
+        "type": "ephemeral",
+        "ttl": "1h",
+    }
+
+
+def test_the_hour_long_cache_can_be_switched_off_and_a_clients_own_ttl_stands():
+    payload = anthropic_request_to_payload(CLAUDE_CODE_STYLE)
+    payload["messages"][1]["content"][0]["cache_control"]["ttl"] = "5m"
+
+    off = engine._call_kwargs(_account("anthropic"), "k", payload, Settings(cache_ttl_1h=False))
+    on = engine._call_kwargs(_account("anthropic"), "k", payload, Settings())
+
+    assert "1h" not in json.dumps(off["messages"]) and '"ttl": "5m"' in json.dumps(off["messages"])
+    assert on["messages"][1]["content"][0]["cache_control"] == {"type": "ephemeral", "ttl": "5m"}
+    assert on["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+
+
+def test_an_hour_long_cache_write_costs_twice_the_input_price():
+    from aiswap import ledger
+
+    prices = ledger.Prices(tokens_in=3_000_000, cache_write=3_750_000)
+
+    # 400 five-minute writes at $3.75 and 600 hour-long writes at $6.00 per 1M tokens (no uncached input)
+    assert ledger.compute_cost_micros(prices, 1_000, 0, cache_write=1_000, cache_write_1h=600) == 5_100
+    assert ledger.compute_cost_micros(prices, 1_000, 0, cache_write=1_000) == 3_750
+    assert prices.cache_write_1h == 6_000_000 and prices.assumed is False
+
+
+def test_usage_keeps_hour_long_writes_apart():
+    usage = SimpleNamespace(
+        prompt_tokens=2_000,
+        completion_tokens=10,
+        cache_creation_input_tokens=1_000,
+        prompt_tokens_details=SimpleNamespace(
+            cached_tokens=0,
+            cache_creation_token_details=SimpleNamespace(ephemeral_5m_input_tokens=400, ephemeral_1h_input_tokens=600),
+        ),
+    )
+
+    assert engine.usage_from_response(SimpleNamespace(usage=usage)) == {
+        "tokens_in": 2_000,
+        "tokens_out": 10,
+        "cache_read": 0,
+        "cache_write": 1_000,
+        "cache_write_1h": 600,
+    }
+    plain = SimpleNamespace(prompt_tokens=5, completion_tokens=1, prompt_tokens_details=None)
+    assert engine.usage_from_response(SimpleNamespace(usage=plain))["cache_write_1h"] == 0
+
+
+def test_only_tool_free_single_requests_are_reusable():
+    from aiswap.answers import NOT_PART_OF_THE_ANSWER, reuse_key
+
+    question = {"model": "m", "messages": [{"role": "user", "content": "hi"}]}
+    same_otherwise = {**question, "stream": True, "stream_options": {"include_usage": True}, "user": "someone-else"}
+
+    assert reuse_key(question) == reuse_key(same_otherwise)
+    assert reuse_key(question) != reuse_key({**question, "temperature": 0.2})
+    assert reuse_key(question) != reuse_key({**question, "model": "other"})
+    assert all(key not in ("tools", "n") for key in NOT_PART_OF_THE_ANSWER)
+    assert reuse_key({**question, "tools": [{"type": "function", "function": {"name": "Read"}}]}) is None
+    assert reuse_key({**question, "n": 3}) is None
+    assert reuse_key({"messages": []}) is None  # no model: not a request yet
+
+
+def test_an_answer_can_be_served_streamed_and_plain():
+    from aiswap.answers import chunks_from_completion, completion_from_chunks, replay
+
+    completion = {
+        "model": "m",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "hello"},
+                "finish_reason": "stop",
+            }
+        ],
+    }
+    chunks = chunks_from_completion(completion)
+    assert [chunk["choices"][0]["delta"].get("content") for chunk in chunks] == ["hello", None]
+    assert chunks[1]["choices"][0]["finish_reason"] == "stop"
+
+    streamed = [
+        {"choices": [{"index": 0, "delta": {"content": "hel"}, "finish_reason": None}]},
+        {"choices": [{"index": 0, "delta": {"content": "lo"}, "finish_reason": None}]},
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+    ]
+    assert completion_from_chunks(streamed, "m")["choices"][0]["message"] == {"role": "assistant", "content": "hello"}
+    assert replay(streamed[0]).choices[0].delta.content == "hel"  # the adapters read chunk objects
+
+
+def test_cached_answers_expire_and_stay_bounded():
+    from aiswap.answers import Answer, AnswerCache
+
+    cache = AnswerCache()
+    answer = Answer({"choices": [{"message": {"content": "x"}}]}, [], {}, False, 1, "m", 5)
+
+    cache.put("k", answer, ttl_s=0)
+    assert cache.get("k") is None and len(cache) == 0  # reuse switched off
+
+    cache.put("k", answer, ttl_s=60)
+    assert cache.get("k") is answer
+
+    huge = Answer({"choices": [{"message": {"content": "x" * 1_100_000}}]}, [], {}, False, 1, "m", 5)
+    cache.put("big", huge, ttl_s=60)
+    assert cache.get("big") is None  # an outsized answer is not kept
+
+    for index in range(300):
+        cache.put(f"k{index}", answer, ttl_s=60)
+    assert len(cache) == 256 and cache.get("k0") is None and cache.get("k299") is answer
+    cache.put("k299", Answer({}, [], {}, False, 7, "m", 5), ttl_s=60)
+    cache.forget_account(7)
+    assert cache.get("k299") is None
+
+
+def test_expired_answers_are_not_served(monkeypatch):
+    from aiswap import answers
+    from aiswap.answers import Answer, AnswerCache
+
+    clock = [1000.0]
+    monkeypatch.setattr(answers.time, "monotonic", lambda: clock[0])
+    cache = AnswerCache()
+    answer = Answer({}, [], {}, False, 1, "m", 5)
+    cache.put("k", answer, ttl_s=600)
+
+    clock[0] += 599
+    assert cache.get("k") is answer
+    clock[0] += 1
+    assert cache.get("k") is None and len(cache) == 0
+
+
 def test_opencode_model_list_follows_the_catalogue(monkeypatch, tmp_path):
     monkeypatch.setenv("AISWAP_FAKE_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("AISWAP_KEYRING_SERVICE", "aiswap-test")

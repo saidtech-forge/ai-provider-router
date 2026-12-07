@@ -46,9 +46,9 @@ Pool membership source: owner picks order; `catalog` auto-suggests candidates (F
 | cache_read_tokens / cache_write_tokens | int | ≥ 0 (adversarial F5) |
 | cost_micros | int | ≥ 0, Decimal math at boundary (NFR-5) |
 | latency_ms | int | |
-| status | str enum | `ok` \| `partial` \| `failed` |
-| estimated | bool | true when usage was tokenizer-estimated (F4) |
-| attempt_count | int | ≥ 1, ≤ chain depth |
+| status | str enum | `ok` \| `partial` \| `failed` \| `reused` (the earlier answer to an identical request, no call made) |
+| estimated | bool | true when usage was tokenizer-estimated (F4), or when the model had no price and the account's dearest known one stood in |
+| attempt_count | int | 0 for `reused`; otherwise ≥ 1, ≤ chain depth |
 | failover_chain | JSON | ordered account labels tried (F15) |
 | client_label | str | default `unknown` (R10) |
 

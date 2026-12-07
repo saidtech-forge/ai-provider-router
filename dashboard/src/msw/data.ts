@@ -196,21 +196,22 @@ export function usage(aggregate: 'day' | 'month', days: number): UsageResponse {
     }),
     { requests: 0, tokens_in: 0, tokens_out: 0, cost_micros: 0, failovers: 0 },
   )
-  return { rows: final, totals, unpriced_models: ['gemini-3-flash'] }
+  return { rows: final, totals: { ...totals, reused: 3 }, unpriced_models: ['gemini-3-flash'] }
 }
 
 export const usageEvents: UsageEvent[] = Array.from({ length: 12 }, (_, i): UsageEvent => {
   const rand = lcg(7 + i)
   const failover = i % 4 === 1
   const error = i === 3
+  const reused = i === 5
   return {
     ts: iso(daysAgo(0, 23 - i * 2)),
     account_label: i % 3 === 0 ? 'anthropic-work' : 'openai-main',
     pool: i % 3 === 0 ? 'claude-pool' : 'gpt-pool',
     requested_model: i % 3 === 0 ? 'claude-sonnet-4-6' : 'gpt-5.2',
-    status: error ? 'error' : failover ? 'failover' : 'ok',
+    status: error ? 'error' : reused ? 'reused' : failover ? 'failover' : 'ok',
     estimated: i % 5 === 2,
-    attempt_count: failover ? 2 : 1,
+    attempt_count: reused ? 0 : failover ? 2 : 1,
     failover_chain: failover ? 'openai-main → anthropic-work (rate_limited)' : 'openai-main',
     cost_micros: 2_000 + Math.floor(rand() * 40_000),
     latency_ms: 300 + Math.floor(rand() * 2500),
@@ -294,8 +295,11 @@ export const settings: Settings = {
   locale: 'en',
   retention_days: 90,
   plan_web_tools: true,
+  cache_ttl_1h: true,
+  reuse_minutes: 10,
+  small_model: '',
   chain_depth: 5,
-  timeouts: { connect_s: 10, first_byte_s: 60, idle_s: 60 },
+  timeouts: { connect_s: 10, first_byte_s: 60, idle_s: 300 },
 }
 
 const listed = (

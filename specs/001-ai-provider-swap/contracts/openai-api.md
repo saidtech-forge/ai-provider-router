@@ -8,7 +8,7 @@ Request: OpenAI Chat Completion shape (model, messages, stream?, stream_options?
 
 Response (non-stream): OpenAI Chat Completion object. `model` field echoes the client's requested name; `usage` always present (provider-reported or estimated → gateway appends `"aiswap_estimated": true` extension field).
 
-Response (stream): SSE `text/event-stream` of OpenAI chunks; final chunk carries usage (`stream_options.include_usage` is injected by the gateway when the client omitted it). Terminal failure AFTER streaming began → OpenAI-shaped error chunk: `data: {"error": {"message": …, "type": "aiswap_upstream_failure", "param": null, "code": "aiswap_stream_interrupted"}}` then `data: [DONE]` (AC-19).
+Response (stream): SSE `text/event-stream` of OpenAI chunks; final chunk carries usage (`stream_options.include_usage` is injected by the gateway when the client omitted it). Terminal failure AFTER streaming began → OpenAI-shaped error chunk: `data: {"error": {"message": …, "type": "aiswap_upstream_failure", "param": null, "code": "aiswap_stream_interrupted"}}` then `data: [DONE]` (AC-19). While the model is silent the gateway sends SSE comments (`: keep-alive`) every 15 s; every client skips them. A request without tools that repeats one answered within `reuse_minutes` gets the earlier answer back, plain or streamed, with the header `x-aiswap-reused: hit`; `Cache-Control: no-cache` or `x-aiswap-no-reuse` asks for a fresh call.
 
 Errors before any byte: OpenAI error envelope with correct HTTP status:
 - 401 `invalid_api_key` shape for missing/wrong proxy token
@@ -29,5 +29,5 @@ Every model a caller can request, one entry per plain model id (pinned pool name
 
 - Failover allowed only before first forwarded byte (FR-003).
 - Triggers: 429 / quota-exhaustion / 5xx / network error / connect-timeout / first-byte-timeout.
-- After stream start: idle timeout → terminal error chunk (above) + `partial` ledger row with tokens so far.
+- After stream start: idle timeout → terminal error chunk (above) + `partial` ledger row with tokens so far. Silence after the model already sent its finish reason ends the stream normally instead (its usage is then estimated).
 - Chain depth from settings (default 5). Every attempt appended to ledger `failover_chain`; swap notifications emitted per change (FR-010).

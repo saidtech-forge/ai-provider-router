@@ -125,6 +125,7 @@ export interface UsageTotals {
   tokens_out: number
   cost_micros: number
   failovers: number
+  reused?: number
 }
 
 export interface UsageResponse {
@@ -174,6 +175,9 @@ export interface Settings {
   chain_depth: number
   timeouts: { connect_s: number; first_byte_s: number; idle_s: number }
   plan_web_tools?: boolean
+  cache_ttl_1h?: boolean
+  reuse_minutes?: number
+  small_model?: string
 }
 
 export interface PlanWindow {

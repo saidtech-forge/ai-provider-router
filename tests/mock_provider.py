@@ -4,7 +4,10 @@ Behavior is keyed by Authorization key and model name:
 - key `key-ratelimit` → 429 + Retry-After 60
 - key `key-servererr` → 500
 - model `mock-stall-stream` → one delta, then hang (idle/first-byte timeout tests)
+- model `mock-slow-args` → two deltas, 0.8 s of silence (a tool call being written), then the rest
+- model `mock-lingering-finish` → text and the finish reason, then the stream never ends
 - model `mock-die-stream` → deltas then abrupt close (mid-stream failure → partial path)
+- model `mock-truncated` → a non-stream answer cut off by max_tokens (finish_reason "length")
 - otherwise → normal completion (non-stream JSON / SSE stream with usage)
 """
 
@@ -80,7 +83,7 @@ def _tool_response(model: str, body: dict[str, Any]) -> Any:
     return StreamingResponse(gen(), media_type="text/event-stream")
 
 
-def build_mock_app(models: list[Any] | None = None) -> FastAPI:
+def build_mock_app(models: list[Any] | None = None, seen: list[dict[str, Any]] | None = None) -> FastAPI:
     app = FastAPI()
     listed = [
         model if isinstance(model, dict) else {"id": model, "object": "model"} for model in (models or ["mock-ok"])
@@ -91,6 +94,8 @@ def build_mock_app(models: list[Any] | None = None) -> FastAPI:
     async def chat(request: Request) -> Any:
         auth = request.headers.get("authorization", "")
         body = await request.json()
+        if seen is not None:
+            seen.append(body)
         model = body.get("model", "mock-ok")
         if auth.endswith("key-ratelimit"):
             return JSONResponse(
@@ -134,11 +139,29 @@ def build_mock_app(models: list[Any] | None = None) -> FastAPI:
                     "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
                 }
             )
+        if model == "mock-truncated":
+            return JSONResponse(
+                {
+                    "id": "chatcmpl-cut",
+                    "object": "chat.completion",
+                    "model": model,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "hello fro"},
+                            "finish_reason": "length",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8},
+                }
+            )
         if body.get("stream"):
 
             async def gen() -> Any:
                 yield _chunk(model, {"role": "assistant", "content": ""})
                 yield _chunk(model, {"content": "hel"})
+                if model == "mock-slow-args":
+                    await asyncio.sleep(0.8)  # a large tool argument written in silence, then sent in one piece
                 if model == "mock-die-stream":
                     yield _chunk(model, {"content": "lo"})
                     raise RuntimeError("connection reset by peer")  # abrupt mid-stream death
@@ -146,6 +169,8 @@ def build_mock_app(models: list[Any] | None = None) -> FastAPI:
                 if model == "mock-stall-stream":
                     await asyncio.sleep(30)
                 yield _chunk(model, {}, finish="stop")
+                if model == "mock-lingering-finish":
+                    await asyncio.sleep(30)  # the answer is complete; usage and [DONE] never come
                 yield _chunk(
                     model,
                     {},
@@ -194,6 +219,7 @@ def build_mock_app(models: list[Any] | None = None) -> FastAPI:
 class MockProvider:
     def __init__(self, models: list[Any] | None = None) -> None:
         self.models = models or ["mock-ok"]
+        self.seen: list[dict[str, Any]] = []  # the request bodies the provider was asked to answer
         self.base_url = ""
         self.port = 0
         self._server: uvicorn.Server | None = None
@@ -206,7 +232,7 @@ class MockProvider:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
         config = uvicorn.Config(
-            build_mock_app(self.models), host="127.0.0.1", port=self.port, log_level="error"
+            build_mock_app(self.models, self.seen), host="127.0.0.1", port=self.port, log_level="error"
         )
         self._server = uvicorn.Server(config)
         self._thread = threading.Thread(target=self._server.run, daemon=True)

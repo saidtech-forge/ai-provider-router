@@ -19,6 +19,7 @@ export function Settings() {
   const qc = useQueryClient()
 
   const q = useQuery({ queryKey: ['settings'], queryFn: api.settings })
+  const modelsQ = useQuery({ queryKey: ['catalog'], queryFn: api.catalog })
 
   const [form, setForm] = useState<SettingsData | null>(null)
   useEffect(() => {
@@ -42,6 +43,7 @@ export function Settings() {
 
   if (q.isLoading || !form) return <Loading />
   const num = (v: string) => (v === '' ? 0 : Number(v))
+  const models = [...new Set((modelsQ.data ?? []).map((m) => m.model_id))].sort()
 
   return (
     <div>
@@ -59,6 +61,9 @@ export function Settings() {
                 chain_depth: form.chain_depth,
                 timeouts: form.timeouts,
                 plan_web_tools: form.plan_web_tools,
+                cache_ttl_1h: form.cache_ttl_1h,
+                reuse_minutes: form.reuse_minutes,
+                small_model: form.small_model,
               })
             }}
           >
@@ -153,6 +158,47 @@ export function Settings() {
                 <span className="block text-[11px] text-dim">{t('settings.plan_web_hint')}</span>
               </span>
             </label>
+            <label className="flex items-start gap-2 text-[12px] text-fg">
+              <input
+                type="checkbox"
+                data-testid="s-cache-hour"
+                checked={form.cache_ttl_1h ?? true}
+                onChange={(e) => setForm({ ...form, cache_ttl_1h: e.target.checked })}
+              />
+              <span>
+                {t('settings.cache_hour')}
+                <span className="block text-[11px] text-dim">{t('settings.cache_hour_hint')}</span>
+              </span>
+            </label>
+            <div>
+              <label className={labelCls} htmlFor="s-reuse">{t('settings.reuse')}</label>
+              <input
+                id="s-reuse"
+                type="number"
+                min={0}
+                className={inputCls}
+                data-testid="s-reuse"
+                value={form.reuse_minutes ?? 0}
+                onChange={(e) => setForm({ ...form, reuse_minutes: num(e.target.value) })}
+              />
+              <p className="mt-1 text-[11px] text-dim">{t('settings.reuse_hint')}</p>
+            </div>
+            <div>
+              <label className={labelCls} htmlFor="s-small">{t('settings.small_model')}</label>
+              <select
+                id="s-small"
+                className={inputCls}
+                data-testid="s-small-model"
+                value={form.small_model ?? ''}
+                onChange={(e) => setForm({ ...form, small_model: e.target.value })}
+              >
+                <option value="">{t('settings.small_model_auto')}</option>
+                {models.map((id) => (
+                  <option key={id} value={id}>{id}</option>
+                ))}
+              </select>
+              <p className="mt-1 text-[11px] text-dim">{t('settings.small_model_hint')}</p>
+            </div>
             <div className="flex items-center gap-3 pt-1">
               <button type="submit" className={btn} data-testid="settings-save" disabled={patch.isPending}>
                 {t('common.save')}

@@ -199,7 +199,7 @@ async def test_prices_fall_back_to_the_litellm_table(app_client, session, mock_s
         listing.stop()
 
 
-async def test_real_cost_is_recorded_and_unpriced_models_are_reported(app_client, session):
+async def test_real_cost_is_recorded_and_an_unpriced_model_counts_at_the_dearest_price(app_client, session):
     listing = MockProvider(models=[_priced("mock-ok", 1000, 2000), {"id": "mock-unpriced", "object": "model"}])
     listing.start()
     try:
@@ -212,11 +212,28 @@ async def test_real_cost_is_recorded_and_unpriced_models_are_reported(app_client
         assert (await _chat(client, "mock-unpriced")).status_code == 200
 
         usage = (await client.get("/api/usage")).json()
-        # 5 in + 7 out tokens at $1000 / $2000 per 1M tokens = 5_000 + 14_000 micro-USD
-        assert usage["totals"]["cost_micros"] == 19_000
+        # 5 in + 7 out tokens at $1000 / $2000 per 1M tokens = 5_000 + 14_000 micro-USD, for each model:
+        # the unpriced one is counted at the account's dearest known price, so a spend cap still sees it
+        assert usage["totals"]["cost_micros"] == 38_000
         assert usage["unpriced_models"] == ["mock-unpriced"]
+        rows = (await client.get("/api/usage/events")).json()["rows"]
+        unpriced = next(row for row in rows if row["requested_model"] == "mock-unpriced")
+        assert unpriced["estimated"] is True and unpriced["cost_micros"] == 19_000
     finally:
         listing.stop()
+
+
+async def test_an_unpriced_model_on_a_flat_plan_still_costs_nothing(app_client, session, mock_server):
+    client, _sm = app_client
+    account = await seed_account(session, mock_server, "acc-plan", "key-ok", 1, group=None)
+    account.kind = "oauth_subscription"  # a flat plan's models carry no per-token price
+    session.add(CatalogEntry(provider="acc-plan", model_id="mock-ok", price_in_micros=None, price_out_micros=None))
+    await session.commit()
+
+    assert (await _chat(client)).status_code == 200
+
+    events = (await session.execute(select(UsageEvent))).scalars().all()
+    assert [event.cost_micros for event in events] == [0] and events[0].estimated is False
 
 
 async def test_spend_cap_triggers_on_real_cost(app_client, session):

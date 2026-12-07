@@ -35,17 +35,20 @@ async def test_usage_aggregates_match_ledger(app_client, session: AsyncSession, 
 async def test_monthly_cap_demotes_account(app_client, session: AsyncSession, mock_server):
     client, sm = app_client
     account = await seed_account(session, mock_server, "acc-capped", "key-ok", 1)
-    session.add(AccountQuota(account_id=account.id, kind="monthly_usd", limit_value=1, on_breach="disable"))
+    # 5 input tokens at $1000 per 1M = 5_000 micro-USD: inside the cap, so the request goes out and costs 12_000
+    session.add(AccountQuota(account_id=account.id, kind="monthly_usd", limit_value=9_000, on_breach="disable"))
     session.add(
         CatalogEntry(
             provider="acc-capped", model_id="mock-ok", price_in_micros=1_000_000_000, price_out_micros=1_000_000_000
         )
     )
     await session.commit()
-    await client.post(
-        "/v1/chat/completions",
-        json={"model": "mock-ok", "messages": [{"role": "user", "content": "hi"}]},
-    )
+    assert (
+        await client.post(
+            "/v1/chat/completions",
+            json={"model": "mock-ok", "messages": [{"role": "user", "content": "hi"}]},
+        )
+    ).status_code == 200
     response = await client.post(
         "/v1/chat/completions",
         json={"model": "mock-ok", "messages": [{"role": "user", "content": "hi"}]},
@@ -59,6 +62,26 @@ async def test_monthly_cap_demotes_account(app_client, session: AsyncSession, mo
             await fresh.execute(select(Notification).where(Notification.kind == "cap"))
         ).scalars().all()
         assert caps_alerts
+
+
+async def test_a_request_that_would_pass_a_dollar_cap_is_never_sent(app_client, session: AsyncSession, mock_server):
+    """The cap is checked between requests; this check also runs before one, so a huge prompt cannot overshoot."""
+    client, sm = app_client
+    account = await seed_account(session, mock_server, "acc-capped", "key-ok", 1)
+    session.add(AccountQuota(account_id=account.id, kind="daily_usd", limit_value=5_000, on_breach="demote"))
+    session.add(CatalogEntry(provider="acc-capped", model_id="mock-ok", price_in_micros=1_000_000_000))
+    await session.commit()
+
+    response = await client.post(  # about 8 input tokens at $1000 per 1M = 8_000 micro-USD: more than the 5_000 left
+        "/v1/chat/completions",
+        json={"model": "mock-ok", "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    assert response.status_code == 502 and "acc-capped: daily_usd cap" in response.json()["error"]["message"]
+    assert mock_server.seen == []  # nothing reached the provider
+    async with sm() as fresh:
+        assert (await fresh.get(Account, account.id)).state == "active"  # a smaller request may still fit
+        assert not (await fresh.execute(select(UsageEvent))).scalars().all()
 
 
 async def test_unknown_cap_kind_is_rejected(app_client, session, mock_server):

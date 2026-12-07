@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,7 @@ from sqlalchemy import select
 from aiswap import db as aiswap_db
 from aiswap import secrets
 from aiswap.config import Settings, set_setting
-from aiswap.models import Account, Notification, PoolEntry
+from aiswap.models import Account, AccountQuota, Notification, PoolEntry
 from aiswap.proxy.app import create_app
 from aiswap.proxy.context import AppState, generate_token, hash_token
 
@@ -403,6 +404,136 @@ def usage_show(
             console.print(f"  swap {swap['ts'][:16]} {swap['title']} ({swap['detail']})")
 
 
+caps_app = typer.Typer(help="spend and request caps per account", no_args_is_help=True)
+app.add_typer(caps_app, name="caps")
+
+CAP_KINDS = ("rpm", "daily_requests", "monthly_requests", "daily_usd", "monthly_usd")
+
+
+def _cap_value(kind: str, limit: float) -> int:
+    """Caps are stored as whole numbers: requests as they are, dollars as micro-USD."""
+    dollars = kind.endswith("_usd")
+    whole = int(Decimal(str(limit)) * (1_000_000 if dollars else 1))
+    if whole < 1:
+        least = "one dollar" if dollars else "1"
+        raise typer.BadParameter(f"must be at least {least} for {kind}", param_hint="--limit")
+    return whole
+
+
+def _shown_limit(kind: str, value: int) -> str:
+    return f"${value / 1_000_000:g}" if kind.endswith("_usd") else f"{value} requests"
+
+
+async def caps_overview(session_factory: Any) -> list[tuple[str, str, str, str]]:
+    """(account label, kind, shown limit, on breach) for every cap."""
+    async with session_factory() as session:
+        quotas = (await session.execute(select(AccountQuota).order_by(AccountQuota.account_id))).scalars().all()
+        rows = []
+        for quota in quotas:
+            account = await session.get(Account, quota.account_id)
+            label = account.label if account else f"account {quota.account_id}"
+            rows.append((label, quota.kind, _shown_limit(quota.kind, quota.limit_value), quota.on_breach))
+        return rows
+
+
+async def caps_apply(session_factory: Any, account_id: int, kind: str, value: int, on_breach: str) -> str | None:
+    """Set or change one cap; the account's label, or None when there is no such account."""
+    from aiswap import router as pool_router  # noqa: PLC0415
+
+    async with session_factory() as session:
+        account = await session.get(Account, account_id)
+        if account is None:
+            return None
+        existing = (
+            (
+                await session.execute(
+                    select(AccountQuota).where(AccountQuota.account_id == account_id, AccountQuota.kind == kind)
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if existing is not None:
+            existing.limit_value, existing.on_breach = value, on_breach
+        else:
+            session.add(AccountQuota(account_id=account_id, kind=kind, limit_value=value, on_breach=on_breach))
+        await session.flush()
+        await pool_router.recover_capped(session)  # a wider cap may let the account back in at once
+        await session.commit()
+        return account.label
+
+
+async def caps_take_off(session_factory: Any, account_id: int, kind: str) -> str | None:
+    """Remove one cap; the account's label, or None when the account has no such cap."""
+    from aiswap import router as pool_router  # noqa: PLC0415
+
+    async with session_factory() as session:
+        account = await session.get(Account, account_id)
+        row = (
+            (
+                await session.execute(
+                    select(AccountQuota).where(AccountQuota.account_id == account_id, AccountQuota.kind == kind)
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if row is None:
+            return None
+        await session.delete(row)
+        await session.flush()
+        await pool_router.recover_capped(session)  # back in service when this cap was holding it back
+        await session.commit()
+        return account.label if account else f"account {account_id}"
+
+
+@caps_app.command("list")
+def caps_list() -> None:
+    """Show every cap with the account it protects."""
+    rows = asyncio.run(caps_overview(_sessionmaker()))
+    if not rows:
+        console.print("no caps set")
+    for label, kind, limit, on_breach in rows:
+        console.print(f"{label:<32} {kind:<16} {limit:<14} then {on_breach}")
+
+
+@caps_app.command("set")
+def caps_set(
+    account_id: int,
+    kind: str = typer.Option(..., help="rpm, daily_requests, monthly_requests, daily_usd or monthly_usd"),
+    limit: float = typer.Option(..., help="requests, or dollars for the usd kinds (e.g. 2)"),
+    on_breach: str = typer.Option(
+        "demote", help="demote: rests until its window resets; disable: stays off until you enable it"
+    ),
+) -> None:
+    """Cap what one account may use, e.g. `aiswap caps set 4 --kind daily_usd --limit 2`."""
+    if kind not in CAP_KINDS:
+        raise typer.BadParameter(f"must be one of: {', '.join(CAP_KINDS)}", param_hint="--kind")
+    if on_breach not in {"demote", "disable"}:
+        raise typer.BadParameter("must be demote or disable", param_hint="--on-breach")
+    value = _cap_value(kind, limit)
+
+    label = asyncio.run(caps_apply(_sessionmaker(), account_id, kind, value, on_breach))
+
+    if label is None:
+        console.print(f"[red]no account has id {account_id} (see `aiswap accounts list`)[/red]")
+        raise typer.Exit(1)
+    console.print(
+        f"[green]{label}: at most {_shown_limit(kind, value)} per {kind.split('_')[0]}, then {on_breach}[/green]"
+    )
+
+
+@caps_app.command("remove")
+def caps_remove(account_id: int, kind: str) -> None:
+    """Take one cap off an account; it returns to service at once if that cap was holding it back."""
+    label = asyncio.run(caps_take_off(_sessionmaker(), account_id, kind))
+
+    if label is None:
+        console.print(f"[yellow]account {account_id} has no {kind} cap[/yellow]")
+    else:
+        console.print(f"[green]{label}: {kind} cap removed[/green]")
+
+
 @app.command()
 def doctor() -> None:
     """One-screen diagnostics."""
@@ -570,12 +701,33 @@ def _pools_for_config() -> list[str]:
 
 
 ROLLBACK_HELP = "remove only the aiswap entries again (a backup is taken first)"
+SMALL_HELP = (
+    "model for side tasks such as titles and summaries: a model id, 'auto' (the cheapest flat-rate model) or 'none'"
+)
+
+
+def _side_model(option: str, main_model: str | None) -> Any:
+    """(model, why) for a tool's side tasks: the owner's choice, or the automatic pick."""
+    from aiswap import sidemodel  # noqa: PLC0415
+
+    if option == "none":
+        return None
+    if option != "auto":
+        return option, "your choice"
+
+    async def _pick() -> tuple[str, str] | None:
+        sm = _sessionmaker()
+        async with sm() as session:
+            return await sidemodel.pick(session, (await Settings.load(session)).small_model, main_model)
+
+    return asyncio.run(_pick())
 
 
 @configure_app.command("claude-code")
 def configure_claude_code(
     project: Path = typer.Option(None, "--project", help="configure only this project folder (recommended)"),  # noqa: B008
     model: str = typer.Option(None, "--model", help="model id for every Claude Code slot, e.g. glm-5.3"),
+    small_model: str = typer.Option("auto", "--small-model", help=SMALL_HELP),
     global_: bool = typer.Option(False, "--global", help="configure ~/.claude/settings.json for all projects"),
     rollback: bool = typer.Option(False, "--rollback", help=ROLLBACK_HELP),
 ) -> None:
@@ -592,15 +744,23 @@ def configure_claude_code(
     if rollback:
         console.print(cfg.rollback_claude_code(target))
         return
-    console.print(cfg.configure_claude_code(_pools_for_config(), target, model))
+    side = _side_model(small_model, model) if model else None
+    console.print(cfg.configure_claude_code(_pools_for_config(), target, model, side))
 
 
 @configure_app.command("opencode")
-def configure_opencode(rollback: bool = typer.Option(False, "--rollback", help=ROLLBACK_HELP)) -> None:
+def configure_opencode(
+    rollback: bool = typer.Option(False, "--rollback", help=ROLLBACK_HELP),
+    small_model: str = typer.Option("auto", "--small-model", help=SMALL_HELP),
+) -> None:
     """Add an 'aiswap' provider to your OpenCode config (backup first); every routable model is listed."""
     from aiswap import configure as cfg  # noqa: PLC0415
 
-    console.print(cfg.rollback_opencode() if rollback else cfg.configure_opencode(_pools_for_config()))
+    if rollback:
+        console.print(cfg.rollback_opencode())
+        return
+    side = _side_model(small_model, cfg.opencode_main_model())
+    console.print(cfg.configure_opencode(_pools_for_config(), side))
 
 
 @configure_app.command("continue")
@@ -625,9 +785,10 @@ def configure_all(rollback: bool = typer.Option(False, "--rollback", help=ROLLBA
     from aiswap import configure as cfg  # noqa: PLC0415
 
     pools = [] if rollback else _pools_for_config()
+    side = None if rollback else _side_model("auto", cfg.opencode_main_model())
     for name in cfg.SAFE_ALL:
         try:
-            result = cfg.ROLLBACKS[name]() if rollback else cfg.HANDLERS[name](pools)
+            result = cfg.ROLLBACKS[name]() if rollback else cfg.HANDLERS[name](pools, side)
             console.print(f"[green]• {result}[/green]")
         except Exception as exc:  # noqa: BLE001 — one tool failing must not block the rest
             console.print(f"[red]• {name}: {exc}[/red]")

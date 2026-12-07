@@ -36,11 +36,13 @@ async def refresh_catalog_job(session_factory: Any) -> None:
 
 async def sync_tool_configs(session: Any) -> None:
     """Tools configured earlier (OpenCode) keep a written list of models: bring it up to date."""
-    from aiswap import configure  # noqa: PLC0415
+    from aiswap import configure, sidemodel  # noqa: PLC0415
+    from aiswap.config import Settings  # noqa: PLC0415
 
     models = [model_id for model_id, _display in await catalog.routable_models(session)]
+    small = await sidemodel.pick(session, (await Settings.load(session)).small_model)
     try:
-        changed = await asyncio.to_thread(configure.sync_opencode, models)
+        changed = await asyncio.to_thread(configure.sync_opencode, models, small)
     except Exception as exc:  # noqa: BLE001 — a tool's config file must never stop the gateway's jobs
         logger.warning("opencode model sync failed: %s", exc)
         return

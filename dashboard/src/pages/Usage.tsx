@@ -132,6 +132,11 @@ export function Usage() {
               </div>
             ))}
           </div>
+          {(totals.reused ?? 0) > 0 && (
+            <p data-testid="reused-line" className="mt-2 text-[12px] text-cyan">
+              {t('usage.reused')}: {formatNumber(totals.reused ?? 0, locale)}
+            </p>
+          )}
 
           <Card className="mt-4">
             <div className="h-64" data-testid="usage-chart">
@@ -193,9 +198,11 @@ export function Usage() {
                         className={`border px-1.5 py-0.5 text-[11px] uppercase ${
                           ev.status === 'ok'
                             ? 'border-green/40 text-green'
-                            : ev.status === 'failover'
-                              ? 'border-amber/40 text-amber'
-                              : 'border-red/50 text-red'
+                            : ev.status === 'reused'
+                              ? 'border-cyan/40 text-cyan'
+                              : ev.status === 'failover'
+                                ? 'border-amber/40 text-amber'
+                                : 'border-red/50 text-red'
                         }`}
                       >
                         {ev.status}
