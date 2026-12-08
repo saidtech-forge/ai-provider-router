@@ -4,6 +4,7 @@ from pathlib import Path
 from platformdirs import user_log_dir
 
 LOG_LIMIT = 5 * 1024 * 1024
+INSTALL_MUTEX = "aiswap-app"  # AppMutex in packaging/aiswap.iss
 
 
 def ensure_streams() -> None:
@@ -18,8 +19,18 @@ def ensure_streams() -> None:
     sys.stderr = sys.stderr or stream
 
 
+def hold_install_mutex() -> None:
+    """Lets the installer and uninstaller see that the exe is running; Windows frees it on exit."""
+    if sys.platform == "win32":
+        import ctypes  # noqa: PLC0415
+
+        ctypes.windll.kernel32.CreateMutexW(None, False, INSTALL_MUTEX)
+
+
 def run() -> None:
     ensure_streams()
+    if getattr(sys, "frozen", False):
+        hold_install_mutex()
     from aiswap.cli import main  # noqa: PLC0415 - rich and uvicorn bind the streams at import
 
     main()

@@ -127,3 +127,13 @@ def test_commands_work_on_a_machine_that_never_ran_init(tmp_path):
         [sys.executable, "-m", "aiswap", "accounts", "list"], env=env, capture_output=True, timeout=180, check=False
     )
     assert result.returncode == 0, result.stderr.decode(errors="replace")[-2000:]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows installer")
+def test_the_running_exe_is_visible_to_the_installer(monkeypatch):
+    import ctypes
+
+    monkeypatch.setattr(__main__, "INSTALL_MUTEX", "aiswap-test-app")
+    __main__.hold_install_mutex()
+    synchronize = 0x00100000
+    assert ctypes.windll.kernel32.OpenMutexW(synchronize, False, "aiswap-test-app")
