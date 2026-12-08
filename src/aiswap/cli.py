@@ -1033,7 +1033,14 @@ def import_(path: Path) -> None:
         console.print(f"left as they were: {', '.join(result.kept)}", markup=False)
 
 
+async def _prepare_database() -> None:
+    engine = aiswap_db.get_engine()
+    await aiswap_db.init_db(engine)
+    await engine.dispose()
+
+
 def main() -> None:
+    asyncio.run(_prepare_database())
     app()
 
 

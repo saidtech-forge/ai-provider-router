@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import socket
+import subprocess
 import sys
 
 import pytest
@@ -117,3 +119,11 @@ def test_a_second_tray_opens_the_dashboard_instead_of_a_dead_gateway(database, m
         tray.run_tray()
 
     assert opened == [f"http://127.0.0.1:{port}"]
+
+
+def test_commands_work_on_a_machine_that_never_ran_init(tmp_path):
+    env = {**os.environ, "AISWAP_DB": str(tmp_path / "fresh.db")}
+    result = subprocess.run(  # noqa: S603 - this interpreter, fixed arguments
+        [sys.executable, "-m", "aiswap", "accounts", "list"], env=env, capture_output=True, timeout=180, check=False
+    )
+    assert result.returncode == 0, result.stderr.decode(errors="replace")[-2000:]
