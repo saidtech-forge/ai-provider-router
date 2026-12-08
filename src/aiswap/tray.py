@@ -9,10 +9,24 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
+from PIL import Image, ImageDraw
+
 from aiswap import db as aiswap_db
 from aiswap.config import Settings
 from aiswap.proxy.app import create_app
 from aiswap.proxy.context import AppState, ensure_token
+
+
+def tray_image() -> Image.Image:
+    """Two opposing arrows (swap); pystray shows no icon at all without an image."""
+    image = Image.new("RGBA", (64, 64), (13, 17, 23, 255))
+    draw = ImageDraw.Draw(image)
+    green = (63, 185, 80, 255)
+    draw.line([(12, 22), (42, 22)], fill=green, width=7)
+    draw.polygon([(40, 10), (56, 22), (40, 34)], fill=green)
+    draw.line([(22, 43), (52, 43)], fill=green, width=7)
+    draw.polygon([(24, 31), (8, 43), (24, 55)], fill=green)
+    return image
 
 
 def run_tray() -> None:
@@ -35,12 +49,13 @@ def run_tray() -> None:
             print(f"port {port} is already in use; opening {url} instead of starting a second gateway")  # noqa: T201
             webbrowser.open(url)
             return
-    application = create_app(state)
+    application = create_app(state, scan_on_start=True, enable_jobs=True)
 
     import uvicorn
 
     server = uvicorn.Server(uvicorn.Config(application, host="127.0.0.1", port=port, log_level="error"))
-    threading.Thread(target=server.run, daemon=True).start()
+    gateway = threading.Thread(target=server.run, daemon=True)
+    gateway.start()
 
     from aiswap.service.servicectl import RUN_NAME  # noqa: PLC0415
 
@@ -53,5 +68,6 @@ def run_tray() -> None:
         pystray.MenuItem("Open dashboard", lambda *_: webbrowser.open(url)),
         pystray.MenuItem("Quit", on_quit),
     )
-    icon = pystray.Icon(RUN_NAME, menu=menu, title=f"aiswap :{port}")
+    icon = pystray.Icon(RUN_NAME, icon=tray_image(), menu=menu, title=f"aiswap :{port}")
     icon.run()
+    gateway.join(timeout=10)  # let shutdown close Claude plan processes

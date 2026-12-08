@@ -137,3 +137,25 @@ def test_the_running_exe_is_visible_to_the_installer(monkeypatch):
     __main__.hold_install_mutex()
     synchronize = 0x00100000
     assert ctypes.windll.kernel32.OpenMutexW(synchronize, False, "aiswap-test-app")
+
+
+def test_the_tray_shows_an_icon_and_runs_the_same_gateway_as_serve(database, monkeypatch):
+    import pystray
+    import uvicorn
+
+    built: dict = {}
+    monkeypatch.setattr(tray, "create_app", lambda _state, **kwargs: built.update(kwargs))
+    monkeypatch.setattr(uvicorn.Server, "run", lambda _self: None)
+    monkeypatch.setattr(pystray.Icon, "run", lambda self, setup=None: built.update(image=self.icon))
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+
+    async def _load(_session) -> Settings:
+        return Settings(port=port)
+
+    monkeypatch.setattr(Settings, "load", _load)
+    tray.run_tray()
+
+    assert built["scan_on_start"] and built["enable_jobs"]
+    assert built["image"] is not None
