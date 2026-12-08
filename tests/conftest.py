@@ -37,6 +37,17 @@ def _no_claude_processes_left():
     plan_usage.USAGE.clear()
 
 
+@pytest.fixture(autouse=True)
+def _hour_long_cache_reset():
+    """A provider's refusal of the hour-long marker is remembered for the gateway's whole life, not a test's."""
+    from aiswap import engine  # noqa: PLC0415
+    from aiswap.proxy import streaming  # noqa: PLC0415
+
+    yield
+    engine.LONG_CACHE_REFUSED = False
+    streaming._LONG_CACHE_NOTED = False
+
+
 @pytest.fixture()
 async def engine(tmp_path):
     eng = aiswap_db.create_db(tmp_path / "test.db")

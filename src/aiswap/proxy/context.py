@@ -76,5 +76,5 @@ def runner_for(
     resolved_id = request_id or request.headers.get("x-request-id") or f"req_{pysecrets.token_hex(12)}"
     client_label = request.headers.get("x-client-label") or "unknown"
     meta = RequestMeta(protocol=protocol, client_label=client_label, request_id=resolved_id)
-    runner = ChainRunner(state.session_factory, state.settings, meta, reuse=state.reuse)
+    runner = ChainRunner(state.session_factory, state.settings, meta, reuse=state.reuse, state=state)
     return runner, ProtocolErrors(protocol), state

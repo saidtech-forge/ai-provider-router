@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from types import SimpleNamespace
+
+import litellm
+import pytest
 
 from aiswap import configure as cfg
 from aiswap import engine, plan_usage, router, secrets
@@ -102,7 +106,7 @@ def test_anthropic_keys_ask_for_an_hour_long_cache():
 
 
 def test_the_hour_long_cache_can_be_switched_off_and_a_clients_own_ttl_stands():
-    payload = anthropic_request_to_payload(CLAUDE_CODE_STYLE)
+    payload = anthropic_request_to_payload(copy.deepcopy(CLAUDE_CODE_STYLE))  # a copy: its ttl is changed below
     payload["messages"][1]["content"][0]["cache_control"]["ttl"] = "5m"
 
     off = engine._call_kwargs(_account("anthropic"), "k", payload, Settings(cache_ttl_1h=False))
@@ -225,6 +229,47 @@ def test_expired_answers_are_not_served(monkeypatch):
     assert cache.get("k") is answer
     clock[0] += 1
     assert cache.get("k") is None and len(cache) == 0
+
+
+async def test_a_refused_hour_long_marker_is_dropped_for_good(monkeypatch):
+    seen: list[str] = []
+
+    async def fake(**kwargs: object) -> object:
+        seen.append(json.dumps(kwargs["messages"]))
+        if '"ttl": "1h"' in seen[-1]:
+            raise litellm.BadRequestError(
+                message="cache_control.ttl: Input tag '1h' is not one of: '5m'",
+                llm_provider="anthropic",
+                model="anthropic/claude-haiku-5-5",
+            )
+        return SimpleNamespace(choices=[], usage=None)
+
+    monkeypatch.setattr(engine.litellm, "acompletion", fake)
+    monkeypatch.setattr(engine, "LONG_CACHE_REFUSED", False)
+    payload = anthropic_request_to_payload(CLAUDE_CODE_STYLE)
+    native = _account("anthropic")
+
+    await engine.complete_non_stream(native, "k", payload, Settings())
+
+    assert len(seen) == 2 and '"ttl": "1h"' in seen[0] and "ttl" not in seen[1]
+    assert seen[1].count('"cache_control"') == 3  # the app's own five-minute markers are kept
+    assert engine.LONG_CACHE_REFUSED is True
+    later = engine._call_kwargs(native, "k", payload, Settings())
+    assert "ttl" not in json.dumps(later["messages"]) and later["tools"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+async def test_other_bad_requests_are_not_mistaken_for_a_refused_marker(monkeypatch):
+    async def fake(**kwargs: object) -> object:
+        raise litellm.BadRequestError(message="max_tokens: must be greater than 0", llm_provider="anthropic", model="m")
+
+    monkeypatch.setattr(engine.litellm, "acompletion", fake)
+    monkeypatch.setattr(engine, "LONG_CACHE_REFUSED", False)
+
+    with pytest.raises(engine.UpstreamError) as refused:
+        payload = anthropic_request_to_payload(CLAUDE_CODE_STYLE)
+        await engine.complete_non_stream(_account("anthropic"), "k", payload, Settings())
+
+    assert refused.value.reason.startswith("error:") and engine.LONG_CACHE_REFUSED is False
 
 
 def test_opencode_model_list_follows_the_catalogue(monkeypatch, tmp_path):

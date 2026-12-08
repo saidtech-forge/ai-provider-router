@@ -240,7 +240,8 @@ zero commands** — swaps happen and are announced; you watch the dashboard when
 - **The cache lasts an hour, not five minutes** (Settings, on by default). Every mark the app sends
   asks Anthropic for the hour-long cache, so a coffee break does not throw the cache away. An
   hour-long write costs 2x the input price instead of 1.25x; a read costs the same 0.1x. The Usage
-  page charges both writes at their real prices.
+  page charges both writes at their real prices. Should Anthropic ever refuse the hour-long marker,
+  the gateway makes the call again without it, switches the setting off and tells you.
 - **Side tasks run on a cheap model.** OpenCode's session titles and Claude Code's background tasks
   used to run on your main model. `aiswap configure` now points them at the *side-task model*:
   the cheapest model on a flat-rate plan, then on a local server, then the cheapest pay-per-token

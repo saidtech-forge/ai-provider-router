@@ -16,7 +16,7 @@ from typer.testing import CliRunner
 from aiswap import cli, sidemodel
 from aiswap import db as aiswap_db
 from aiswap.config import Settings
-from aiswap.models import Account, AccountQuota, CatalogEntry, PoolEntry, UsageEvent
+from aiswap.models import Account, AccountQuota, CatalogEntry, PoolEntry, Setting, UsageEvent
 from aiswap.proxy.app import create_app
 from aiswap.proxy.context import AppState, hash_token
 
@@ -276,6 +276,32 @@ async def test_caps_are_set_listed_and_removed_and_release_the_account(app_clien
     assert await cli.caps_take_off(sm, account.id, "daily_usd") == "acc-capped"
     assert await cli.caps_take_off(sm, account.id, "daily_usd") is None
     assert await cli.caps_overview(sm) == []
+
+
+# ---- the hour-long cache the provider may refuse ------------------------------------------------
+
+
+async def test_a_refused_hour_long_marker_is_switched_off_and_announced_once(
+    app_client, session: AsyncSession, mock_server, monkeypatch
+):
+    from aiswap import engine
+    from aiswap.proxy import streaming
+
+    client, _sm = app_client
+    monkeypatch.setattr(engine, "LONG_CACHE_REFUSED", True)  # the engine retried without the marker
+    monkeypatch.setattr(streaming, "_LONG_CACHE_NOTED", False)
+    await seed_account(session, mock_server, "acc", "key-ok", 1)
+    await session.commit()
+
+    question = {"model": "mock-ok", "messages": [{"role": "user", "content": "hi"}]}
+    for _ in range(2):
+        assert (await client.post("/v1/chat/completions", json=question)).status_code == 200
+
+    assert (await client.get("/api/settings")).json()["cache_ttl_1h"] is False  # shown at once ...
+    async with app_client[1]() as fresh:
+        assert (await fresh.execute(select(Setting).where(Setting.key == "cache_ttl_1h"))).scalar_one().value == "false"
+    titles = [n["title"] for n in (await client.get("/api/notifications")).json()]
+    assert titles.count("1-hour prompt cache switched off") == 1  # ... said once, and it stays off after a restart
 
 
 def test_the_caps_cli_refuses_what_the_api_refuses():

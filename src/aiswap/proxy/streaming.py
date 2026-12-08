@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from fastapi import Request, Response
@@ -23,14 +23,15 @@ from aiswap.answers import (
     replay,
     reuse_key,
 )
-from aiswap.config import Settings
+from aiswap.config import Settings, set_setting
 from aiswap.models import Account, CatalogEntry
-from aiswap.notifier import swap_notification
+from aiswap.notifier import notify, swap_notification
 from aiswap.proxy.errors import ProtocolErrors
 from aiswap.proxy.translate import SSE_KEEPALIVE, adapter_for, choice_finish, response_to_anthropic_message
 
 COOLDOWN_REASONS = {"rate_limit", "quota", "timeout", "first_byte"}
 REUSED_HEADERS = {"cache-control": "no-cache", "x-aiswap-reused": "hit"}
+_LONG_CACHE_NOTED = False  # the provider's refusal of the hour-long marker was written down and announced
 
 
 class GatewayError(Exception):
@@ -92,11 +93,13 @@ class ChainRunner:
         settings: Settings,
         meta: RequestMeta,
         reuse: AnswerCache | None = None,
+        state: Any = None,
     ) -> None:
         self.session_factory = session_factory
         self.settings = settings
         self.meta = meta
         self.reuse = reuse
+        self.state = state
         self.errors = ProtocolErrors(meta.protocol)
 
     async def _api_key_for(self, session: AsyncSession, account: Account) -> str | None:
@@ -130,6 +133,24 @@ class ChainRunner:
 
     def _reuse_key(self, payload: dict[str, Any]) -> str | None:
         return reuse_key(payload) if self.reuse is not None and self.settings.reuse_minutes else None
+
+    async def _note_long_cache_refusal(self, session: AsyncSession) -> None:
+        """The provider turned the hour-long cache marker down and the call was made without it: keep the
+        marker off for good, show it in Settings and say so, once."""
+        global _LONG_CACHE_NOTED  # noqa: PLW0603
+        if not engine.LONG_CACHE_REFUSED or _LONG_CACHE_NOTED:
+            return
+        _LONG_CACHE_NOTED = True
+        await set_setting(session, "cache_ttl_1h", False)
+        if self.state is not None:
+            self.state.settings = replace(self.state.settings, cache_ttl_1h=False)
+        await notify(
+            session,
+            "system",
+            "1-hour prompt cache switched off",
+            "The provider refused the hour-long cache marker, so requests use the five-minute cache again. "
+            "The setting is off under Settings.",
+        )
 
     async def _spend_cap_hit(
         self, session: AsyncSession, account: Account, payload: dict[str, Any], model: str
@@ -247,6 +268,7 @@ class ChainRunner:
                     response, usage = await engine.complete_non_stream(
                         account, api_key, payload, self.settings
                     )
+                    await self._note_long_cache_refusal(session)
                 except engine.UpstreamError as exc:
                     reasons.append(f"{account.label}: {exc.reason}")
                     await router.record_failure(
@@ -355,6 +377,7 @@ class ChainRunner:
                     continue
                 try:
                     handle = await engine.open_stream(account, api_key, payload, self.settings)
+                    await self._note_long_cache_refusal(session)
                 except engine.UpstreamError as exc:
                     reasons.append(f"{account.label}: {exc.reason}")
                     await router.record_failure(

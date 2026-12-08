@@ -79,15 +79,28 @@ def _with_long_cache(value: Any) -> Any:
     return value
 
 
-def _call_kwargs(account: Account, api_key: str, payload: dict[str, Any], settings: Settings) -> dict[str, Any]:
+LONG_CACHE_REFUSED = False  # the provider turned the hour-long marker down: no request carries it again
+
+
+def wants_long_cache(account: Account, settings: Settings) -> bool:
+    """Only a native Anthropic key speaks `cache_control`; a custom endpoint on the same provider does not."""
+    native = account.provider == "anthropic" and not account.base_url_override
+    return native and settings.cache_ttl_1h and not LONG_CACHE_REFUSED
+
+
+def _call_kwargs(
+    account: Account, api_key: str, payload: dict[str, Any], settings: Settings, *, stream: bool = False
+) -> dict[str, Any]:
     model = resolve_served_model(account, str(payload.get("model", "")))
     messages = payload.get("messages", [])
-    if account.provider != "anthropic" or account.base_url_override:
-        messages = _without_cache_markers(messages)
-        payload = {**payload, "tools": _without_cache_markers(payload.get("tools"))}
-    elif settings.cache_ttl_1h:
-        messages = _with_long_cache(messages)
-        payload = {**payload, "tools": _with_long_cache(payload.get("tools"))}
+    native_anthropic = account.provider == "anthropic" and not account.base_url_override
+    if wants_long_cache(account, settings):
+        messages, tools = _with_long_cache(messages), _with_long_cache(payload.get("tools"))
+    elif native_anthropic:
+        tools = payload.get("tools")  # the app's own markers stand: the five-minute cache
+    else:
+        messages, tools = _without_cache_markers(messages), _without_cache_markers(payload.get("tools"))
+    payload = {**payload, "tools": tools}
     kwargs: dict[str, Any] = {
         "model": model,
         "messages": messages,
@@ -102,7 +115,37 @@ def _call_kwargs(account: Account, api_key: str, payload: dict[str, Any], settin
         if key in payload and payload[key] is not None:
             kwargs[key] = payload[key]
     kwargs["drop_params"] = True  # a parameter a provider lacks is dropped, not turned into an error
+    if stream:
+        kwargs["stream"] = True
+        kwargs["stream_options"] = {"include_usage": True}
+        # The HTTP read timeout is the time between two pieces of the answer: it must outlast the idle
+        # watchdog, or a model quietly writing a large tool call would be cut by the HTTP client first.
+        kwargs["timeout"] = httpx.Timeout(
+            settings.timeout_connect_s, read=settings.timeout_idle_s + KEEPALIVE_S, write=30.0, pool=30.0
+        )
     return kwargs
+
+
+def _refused_long_cache(exc: Exception) -> bool:
+    """The provider turned down the hour-long cache marker itself (a 400 that speaks of it), nothing else."""
+    text = str(exc).lower()
+    return getattr(exc, "status_code", None) == 400 and ("ttl" in text or "cache_control" in text)
+
+
+async def _acompletion(
+    account: Account, api_key: str, payload: dict[str, Any], settings: Settings, *, stream: bool
+) -> Any:
+    """One LiteLLM call. A refused hour-long marker is dropped for good and the call is made once more,
+    so a marker the provider does not know can never make an account unusable."""
+    global LONG_CACHE_REFUSED  # noqa: PLW0603
+    asked_long = wants_long_cache(account, settings)
+    try:
+        return await litellm.acompletion(**_call_kwargs(account, api_key, payload, settings, stream=stream))
+    except Exception as exc:  # noqa: BLE001 — classified below
+        if not (asked_long and _refused_long_cache(exc)):
+            raise _classify(exc) from exc
+    LONG_CACHE_REFUSED = True
+    return await litellm.acompletion(**_call_kwargs(account, api_key, payload, settings, stream=stream))
 
 
 BILLING_MARKERS = (
@@ -213,19 +256,9 @@ async def open_stream(account: Account, api_key: str, payload: dict[str, Any], s
 
         iterator = await relay.open_stream(account, payload, settings)
         return StreamHandle(account=account, served_model=resolve_served_model(account, ""), iterator=iterator)
-    kwargs = _call_kwargs(account, api_key, payload, settings)
-    kwargs["stream"] = True
-    kwargs["stream_options"] = {"include_usage": True}
-    # The HTTP read timeout is the time between two pieces of the answer: it must outlast the idle watchdog,
-    # or a model that is quietly writing a large tool call would be cut by the HTTP client first.
-    kwargs["timeout"] = httpx.Timeout(
-        settings.timeout_connect_s, read=settings.timeout_idle_s + KEEPALIVE_S, write=30.0, pool=30.0
-    )
-    try:
-        response = await litellm.acompletion(**kwargs)
-    except Exception as exc:  # noqa: BLE001 — classified below
-        raise _classify(exc) from exc
-    return StreamHandle(account=account, served_model=kwargs["model"], iterator=response)
+    response = await _acompletion(account, api_key, payload, settings, stream=True)
+    served = resolve_served_model(account, str(payload.get("model", "")))
+    return StreamHandle(account=account, served_model=served, iterator=response)
 
 
 async def abort_stream(handle: StreamHandle) -> None:
@@ -321,11 +354,7 @@ async def complete_non_stream(
 
         response = await relay.complete(account, payload, settings)
     else:
-        kwargs = _call_kwargs(account, api_key, payload, settings)
-        try:
-            response = await litellm.acompletion(**kwargs)
-        except Exception as exc:  # noqa: BLE001 — classified below
-            raise _classify(exc) from exc
+        response = await _acompletion(account, api_key, payload, settings, stream=False)
     provider_usage = usage_from_response(response)
     if provider_usage is not None:
         usage = {**provider_usage, "estimated": False}
