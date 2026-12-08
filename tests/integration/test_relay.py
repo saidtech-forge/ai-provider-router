@@ -44,7 +44,12 @@ def _free_port() -> int:
 
 
 @pytest.fixture()
-def gateway(tmp_path, monkeypatch):
+def server_loop() -> list[asyncio.AbstractEventLoop]:
+    return []
+
+
+@pytest.fixture()
+def gateway(tmp_path, monkeypatch, server_loop):
     path = tmp_path / "relay.db"
     setup = aiswap_db.create_db(path)
 
@@ -62,7 +67,12 @@ def gateway(tmp_path, monkeypatch):
     )
     state = AppState(aiswap_db.make_sessionmaker(aiswap_db.create_db(path)), settings, static_dir=None)
     server = uvicorn.Server(uvicorn.Config(create_app(state), host="127.0.0.1", port=port, log_level="error"))
-    thread = threading.Thread(target=server.run, daemon=True)
+
+    async def serve() -> None:
+        server_loop.append(asyncio.get_running_loop())
+        await server.serve()
+
+    thread = threading.Thread(target=asyncio.run, args=(serve(),), daemon=True)
     thread.start()
     deadline = time.monotonic() + 10
     while not getattr(server, "started", False) and time.monotonic() < deadline:
@@ -232,13 +242,18 @@ def test_an_edited_conversation_starts_fresh_with_the_history_replayed(gateway):
     assert "[user]\nhello instead" in calls[-1]["stdin"] and calls[-1]["stdin"].endswith("calling tools when needed.")
 
 
-def test_a_forgotten_session_is_replayed_as_a_transcript(gateway):
+def test_a_forgotten_session_is_replayed_as_a_transcript(gateway, server_loop):
     client, log, _state, _path = gateway
     messages: list[dict[str, Any]] = [{"role": "user", "content": "Weather in Cairo?"}]
     first = _chat(client, "relay-one", messages, tools=TOOLS).json()
     call = first["choices"][0]["message"]["tool_calls"][0]
-    for session in list(relay.SESSIONS.values()):  # as if the gateway restarted
-        relay._close(session)
+
+    async def forget() -> None:  # as if the gateway restarted
+        for session in list(relay.SESSIONS.values()):
+            relay._close(session)
+
+    # on the server's loop: it owns the pipes and futures, and asyncio is not thread-safe
+    asyncio.run_coroutine_threadsafe(forget(), server_loop[0]).result(timeout=10)
 
     messages += [
         {"role": "assistant", "content": None, "tool_calls": [call]},
