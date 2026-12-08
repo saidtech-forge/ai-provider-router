@@ -284,3 +284,44 @@ def test_a_preset_provider_typed_without_a_url_gets_one():
     assert provider == "openai" and url
     assert endpoint_for("anthropic", None) == ("anthropic", None)
     assert endpoint_for("google", None) == ("gemini", None)
+
+
+async def test_a_pool_of_unverified_accounts_asks_for_verification_not_a_retry(app_client, session, mock_server):
+    client, _sm = app_client
+    await seed_account(session, mock_server, "acc", "key-ok", 1, state="unverified")
+    await session.commit()
+
+    response = await _chat(client, "mock-ok")
+
+    assert response.status_code == 404 and "aiswap accounts verify" in response.json()["error"]["message"]
+
+
+async def test_a_check_does_not_re_enable_a_disabled_account(app_client, session, mock_server):
+    client, _sm = app_client
+    account = await seed_account(session, mock_server, "acc", "key-ok", 1, group=None, state="disabled")
+    await session.commit()
+
+    assert (await client.post(f"/api/accounts/{account.id}/verify")).json()["ok"] is True
+
+    assert [a["state"] for a in (await client.get("/api/accounts")).json()] == ["disabled"]
+
+
+async def test_a_pool_with_a_capped_account_still_says_retry(app_client, session, mock_server):
+    client, _sm = app_client
+    await seed_account(session, mock_server, "acc-new", "key-ok", 1, state="unverified")
+    capped = await seed_account(session, mock_server, "acc-capped", "key-ok", 2, state="disabled")
+    capped.disabled_reason = "daily_requests cap reached"
+    await session.commit()
+
+    assert (await _chat(client, "mock-ok")).status_code == 429
+
+
+async def test_enabling_after_the_terms_are_acknowledged_checks_the_account(app_client, session, mock_server):
+    client, _sm = app_client
+    account = await seed_account(session, mock_server, "acc", "key-ok", 1, group=None, state="unsupported")
+    await session.commit()
+
+    enabled = await client.patch(f"/api/accounts/{account.id}", json={"tos_ack": True, "enabled": True})
+
+    assert enabled.json()["state"] == "active"
+

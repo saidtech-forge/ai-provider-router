@@ -149,6 +149,18 @@ async def _cooldown_remaining(session: AsyncSession, account_id: int, now_mono: 
     return cooldown_mod.remaining_s(row.started_mono, row.duration_s, now_mono)
 
 
+async def waits_for_verification(session: AsyncSession, entries: list[PoolEntry]) -> bool:
+    """True when waiting will not help: an account here needs a check and none can come back on its own."""
+    accounts = [await session.get(Account, entry.account_id) for entry in entries]
+    # an account disabled by a cap returns when the cap's window rolls over (recover_capped)
+    states = {
+        "capped" if (account.disabled_reason or "").endswith(" cap reached") else account.state
+        for account in accounts
+        if account is not None
+    }
+    return "unverified" in states and states <= {"unverified", "disabled", "unsupported", "token_expired"}
+
+
 async def pick_account(
     session: AsyncSession,
     entries: list[PoolEntry],

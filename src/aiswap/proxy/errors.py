@@ -49,8 +49,19 @@ class ProtocolErrors:
 
     def no_pool(self, model: str) -> JSONResponse:
         message = (
-            f"model_not_found: no enabled account lists '{model}'. "
+            f"model_not_found: no verified, enabled account lists '{model}'. "
             "Check the model name, or run `aiswap refresh` after adding accounts."
+        )
+        return (
+            openai_error(404, message, "invalid_request_error", "model_not_found")
+            if self.protocol == "openai"
+            else anthropic_error(404, "not_found_error", message)
+        )
+
+    def none_verified(self, model: str) -> JSONResponse:
+        message = (
+            f"model_not_found: no verified account can serve '{model}'. "
+            "Verify one on the dashboard or with `aiswap accounts verify <id>`."
         )
         return (
             openai_error(404, message, "invalid_request_error", "model_not_found")

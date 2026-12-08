@@ -413,9 +413,9 @@ async def patch_account(request: Request, account_id: int, body: AccountPatch) -
                 if account.kind == "oauth_subscription" and not account.tos_ack:
                     account.state = "unsupported"
                     account.disabled_reason = "terms acknowledgment required; login spike pending"
-                elif account.state in {"disabled", "cooling", "quota_exhausted", "unhealthy"}:
+                elif account.state in {"disabled", "unsupported", "cooling", "quota_exhausted", "unhealthy"}:
                     # a disabled account may never have been verified: it has to pass a check again
-                    recheck = account.state == "disabled"
+                    recheck = account.state in {"disabled", "unsupported"}
                     account.state = "unverified" if recheck else "active"
                     account.disabled_reason = None
                     await pool_router.clear_pool_state(session, account.id)
@@ -498,7 +498,7 @@ async def verify_account_now(session_factory: Any, account_id: int) -> tuple[boo
         return ok, detail  # nothing to check against: the account stays as it is
     async with session_factory() as session:
         row = await session.get(Account, account_id)
-        if row is not None:
+        if row is not None and row.state not in {"disabled", "unsupported"}:  # a check never re-enables
             row.state = "active" if ok else "unhealthy"
             await session.commit()
     return ok, detail

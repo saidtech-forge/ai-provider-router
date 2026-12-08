@@ -216,3 +216,10 @@ test('an account that cannot be checked is shown as unverified and not used', as
   await page.screenshot({ path: 'test-results/unverified.png', fullPage: true })
   expect(errors).toEqual([])
 })
+
+test('a failed check says why', async ({ page }) => {
+  await page.goto('/')
+  await page.getByTestId('nav-accounts').click()
+  await page.getByTestId('verify-acct-03').click()
+  await expect(page.getByTestId('verify-result-acct-03')).toContainText('check failed: 401 unauthorized')
+})

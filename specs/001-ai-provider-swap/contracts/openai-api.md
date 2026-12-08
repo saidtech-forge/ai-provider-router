@@ -12,7 +12,7 @@ Response (stream): SSE `text/event-stream` of OpenAI chunks; final chunk carries
 
 Errors before any byte: OpenAI error envelope with correct HTTP status:
 - 401 `invalid_api_key` shape for missing/wrong proxy token
-- 404 `model_not_found` when no enabled account lists the model, or when every account tried answered "model not found"
+- 404 `model_not_found` when no verified, enabled account lists or can serve the model, or when every account tried answered "model not found"
 - 429 with `Retry-After` when every account in the pool is cooling/exhausted (max retry hint across chain)
 - 502 `aiswap_chain_exhausted` when accounts were tried and failed: message lists `failover_chain` with per-account reasons (AC-6)
 - 400 for unparseable requests

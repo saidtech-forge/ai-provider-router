@@ -537,7 +537,10 @@ export function Accounts() {
 
   const doVerify = useMutation({
     mutationFn: (id: string) => api.verifyAccount(id),
-    onSuccess: (res, id) => setVerify((v) => ({ ...v, [id]: res.ok ? t('accounts.verify_ok') : t('accounts.verify_fail') })),
+    onSuccess: (res, id) => {
+      setVerify((v) => ({ ...v, [id]: res.ok ? t('accounts.verify_ok') : `${t('accounts.verify_fail')}: ${res.detail}` }))
+      void qc.invalidateQueries({ queryKey: ['accounts'] }) // the check changes the account's state
+    },
   })
 
   if (accountsQ.isLoading) return <Loading />
