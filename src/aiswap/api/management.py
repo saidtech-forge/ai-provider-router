@@ -662,27 +662,28 @@ async def delete_pool(request: Request, group: str) -> dict[str, Any] | JSONResp
     return {"deleted": group}
 
 
-@router.post("/pools/{group}/test", response_model=None)
-async def test_pool(request: Request, group: str) -> dict[str, Any] | JSONResponse:
-    state = _state(request)
-    results = []
-    async with state.session_factory() as session:
+async def check_pool(session_factory: Any, group: str) -> list[dict[str, Any]] | None:
+    """Check every account that would serve `group`, in routing order; None when none lists it."""
+    async with session_factory() as session:
         try:
             entries = await pool_router.resolve_pool(session, group)
         except pool_router.NoPoolError:
-            return JSONResponse({"detail": f"no enabled account lists '{group}'"}, status_code=404)
-        for entry in entries:
-            account = await session.get(Account, entry.account_id)
-            if account is None:
-                results.append({"account_id": entry.account_id, "ok": False, "latency_ms": 0, "detail": "missing"})
-                continue
-            verify = await verify_account(request, account.id)
-            if isinstance(verify, JSONResponse):
-                results.append({"account_id": account.id, "ok": False, "latency_ms": 0, "detail": "verify failed"})
-            else:
-                results.append(
-                    {"account_id": account.id, "ok": verify["ok"], "latency_ms": 0, "detail": verify["detail"]}
-                )
+            return None
+        accounts = [(entry.account_id, await session.get(Account, entry.account_id)) for entry in entries]
+    results = []
+    for account_id, account in accounts:
+        outcome = await verify_account_now(session_factory, account_id)
+        ok, detail = outcome or (False, "missing")
+        label = account.label if account else f"account {account_id}"
+        results.append({"account_id": account_id, "label": label, "ok": ok, "latency_ms": 0, "detail": detail})
+    return results
+
+
+@router.post("/pools/{group}/test", response_model=None)
+async def test_pool(request: Request, group: str) -> dict[str, Any] | JSONResponse:
+    results = await check_pool(_state(request).session_factory, group)
+    if results is None:
+        return JSONResponse({"detail": f"no enabled account lists '{group}'"}, status_code=404)
     return {"results": results}
 
 

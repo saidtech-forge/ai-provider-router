@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 
 from aiswap import cli, secrets
 from aiswap import db as aiswap_db
-from aiswap.models import Account, AccountQuota, CatalogEntry, PoolEntry
+from aiswap.models import Account, AccountQuota, CatalogEntry, Notification, PoolEntry, UsageEvent
 
 
 class Gateway:
@@ -139,3 +139,70 @@ def test_import_refuses_a_file_that_is_not_an_export(gw, tmp_path, monkeypatch, 
     gw.invoke("import", str(file), code=1)
 
     assert gw.rows(Account) == []
+
+
+def keyless(mock_server: Any, label: str) -> Account:
+    """An account whose check fails: nothing is stored to sign in with."""
+    url = mock_server.base_url
+    return Account(provider="openai", label=label, kind="api_key", state="active", base_url_override=url)
+
+
+def test_pools_set_preferred_list_and_test(gw, mock_server):
+    gw.add(keyless(mock_server, "bad"))
+    gw.seed(mock_server, "good")
+
+    gw.invoke("pools", "set", "my-model", "--order", "bad,good", "--preferred", "nobody", code=2)
+    gw.invoke("pools", "set", "my-model", "--order", "bad,good", "--preferred", "good")
+
+    assert [p.preferred for p in sorted(gw.rows(PoolEntry), key=lambda p: p.position)] == [False, True]
+    assert json.loads(gw.invoke("pools", "list", "--json")) == {"my-model": ["bad", "good"]}
+    output = gw.invoke("pools", "test", "my-model")
+    assert "1. FAIL bad" in output and "2. ok   good" in output
+
+
+def test_pools_test_exit_codes(gw, mock_server):
+    gw.invoke("pools", "test", "nothing-lists-this", code=1)
+    gw.add(keyless(mock_server, "bad"))
+    gw.invoke("pools", "set", "my-model", "--order", "bad")
+    gw.invoke("pools", "test", "my-model", code=2)
+
+
+def test_notifications_are_listed_and_marked_read(gw):
+    gw.add(*[Notification(kind="system", title=f"note [{n}]", detail="d") for n in range(3)])
+    first = min(n.id for n in gw.rows(Notification))
+
+    assert "note [0]" in gw.invoke("notifications", "list")
+    gw.invoke("notifications", "read", code=2)
+    assert "marked 1 as read" in gw.invoke("notifications", "read", str(first))
+    assert len(json.loads(gw.invoke("notifications", "list", "--unread", "--json"))) == 2
+    assert "marked 2 as read" in gw.invoke("notifications", "read", "--all")
+
+
+def test_usage_is_filtered_by_period_group_account_and_client(gw, mock_server):
+    first, second = gw.seed(mock_server, "one"), gw.seed(mock_server, "two")
+
+    def event(request_id: str, account_id: int, pool: str, client: str, **extra: Any) -> UsageEvent:
+        return UsageEvent(
+            request_id=request_id,
+            account_id=account_id,
+            pool=pool,
+            requested_model=pool,
+            served_model=pool,
+            status="ok",
+            client_label=client,
+            failover_chain="[]",
+            **extra,
+        )
+
+    gw.add(
+        event("a", first, "m1", "ide"),
+        event("b", second, "m2", "cli"),
+        event("old", first, "m1", "ide", ts="2020-01-01T00:00:00+00:00"),
+    )
+
+    def count(*args: str) -> int:
+        return json.loads(gw.invoke("usage", "show", "--json", *args))["requests"]
+
+    assert (count(), count("--day"), count("--group", "m1"), count("--client", "cli")) == (2, 2, 1, 1)
+    assert (count("--account", "two"), count("--account", str(first))) == (1, 1)
+    gw.invoke("usage", "show", "--account", "nobody", code=1)

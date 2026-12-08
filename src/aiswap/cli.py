@@ -12,14 +12,15 @@ from typing import Any
 import typer
 from rich.console import Console
 from rich.prompt import Prompt
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from aiswap import backup, secrets
 from aiswap import db as aiswap_db
 from aiswap.audit import audit
 from aiswap.catalog import rename_account
 from aiswap.config import Settings, set_setting
-from aiswap.models import Account, AccountQuota, Cooldown, Notification, PoolEntry
+from aiswap.models import Account, AccountQuota, Cooldown, Notification, PoolEntry, UsageEvent, iso_now
+from aiswap.notifier import list_notifications, mark_read
 from aiswap.proxy.app import create_app
 from aiswap.proxy.context import AppState, generate_token, hash_token
 
@@ -403,9 +404,12 @@ app.add_typer(pools_app, name="pools")
 def pools_set(
     group: str,
     order: str = typer.Option(..., help="comma-separated account labels in priority order"),
+    preferred: str = typer.Option("", help="label named in swap notices; the first of --order by default"),
 ) -> None:
     """Pin an explicit account order for one model; without a pin it is routed automatically."""
     labels = [x.strip() for x in order.split(",") if x.strip()]
+    if preferred and preferred not in labels:
+        raise typer.BadParameter("must be one of the accounts in --order", param_hint="--preferred")
 
     async def _set() -> None:
         sm = _sessionmaker()
@@ -425,7 +429,7 @@ def pools_set(
                         group_name=group,
                         position=position,
                         account_id=by_label[label].id,
-                        preferred=position == 1,
+                        preferred=label == (preferred or labels[0]),
                     )
                 )
             await session.commit()
@@ -435,23 +439,36 @@ def pools_set(
 
 
 @pools_app.command("list")
-def pools_list() -> None:
-    async def _list() -> None:
-        sm = _sessionmaker()
-        async with sm() as session:
-            entries = (
-                (await session.execute(select(PoolEntry).order_by(PoolEntry.group_name, PoolEntry.position)))
-                .scalars()
-                .all()
-            )
-            accounts = {a.id: a.label for a in (await session.execute(select(Account))).scalars().all()}
-            groups: dict[str, list[str]] = {}
-            for entry in entries:
-                groups.setdefault(entry.group_name, []).append(accounts.get(entry.account_id, "?"))
-            for group, labels in groups.items():
-                console.print(f"{group}: {' → '.join(labels)}")
+def pools_list(as_json: bool = typer.Option(False, "--json")) -> None:
+    async def _list() -> dict[str, list[str]]:
+        async with _sessionmaker()() as session:
+            data = await backup.export_config(session)
+        groups: dict[str, list[str]] = {}
+        for entry in data["pools"]:
+            groups.setdefault(entry["group_name"], []).append(entry["account_label"])
+        return groups
 
-    asyncio.run(_list())
+    groups = asyncio.run(_list())
+    if as_json:
+        console.print_json(json.dumps(groups))
+        return
+    for group, labels in groups.items():
+        console.print(f"{group}: {' → '.join(labels)}", markup=False)
+
+
+@pools_app.command("test")
+def pools_test(group: str) -> None:
+    """Check each account that would serve this model, in order. Exit 2 when none passes."""
+    from aiswap.api.management import check_pool  # noqa: PLC0415
+
+    results = asyncio.run(check_pool(_sessionmaker(), group))
+    if results is None:
+        errors.print(f"no verified, enabled account lists '{group}'", markup=False)
+        raise typer.Exit(1)
+    for position, row in enumerate(results, start=1):
+        mark = "ok  " if row["ok"] else "FAIL"
+        console.print(f"{position}. {mark} {row['label']}: {row['detail']}", markup=False)
+    raise typer.Exit(0 if any(row["ok"] for row in results) else 2)
 
 
 @pools_app.command("remove")
@@ -474,56 +491,109 @@ app.add_typer(usage_app, name="usage")
 
 @usage_app.command("show")
 def usage_show(
-    month: bool = typer.Option(True, "--month/--day"), as_json: bool = typer.Option(False, "--json")
+    month: bool = typer.Option(True, "--month/--day", help="this month, or today (UTC)"),
+    group: str = typer.Option("", help="only this model or pool"),
+    account: str = typer.Option("", help="only this account (label or id)"),
+    client: str = typer.Option("", help="only this client"),
+    as_json: bool = typer.Option(False, "--json"),
 ) -> None:
-    async def _show() -> dict:
-        sm = _sessionmaker()
-        async with sm() as session:
-            events = (
-                (await session.execute(select(Notification).limit(5).order_by(Notification.id.desc()))).scalars().all()
-            )
-            from sqlalchemy import func  # noqa: PLC0415
+    period = iso_now()[: 7 if month else 10]
 
-            row = await session.execute(
-                select(
-                    func.count().label("requests"),
-                    func.coalesce(func.sum(Notification.id), 0),
+    async def _show() -> dict[str, Any] | None:
+        async with _sessionmaker()() as session:
+            query = select(
+                func.count(),
+                func.coalesce(func.sum(UsageEvent.tokens_in), 0),
+                func.coalesce(func.sum(UsageEvent.tokens_out), 0),
+                func.coalesce(func.sum(UsageEvent.cost_micros), 0),
+            ).where(UsageEvent.ts.startswith(period))
+            if group:
+                query = query.where(UsageEvent.pool == group)
+            if client:
+                query = query.where(UsageEvent.client_label == client)
+            if account:
+                match = Account.id == int(account) if account.isdigit() else Account.label == account
+                found = (await session.execute(select(Account.id).where(match))).scalar_one_or_none()
+                if found is None:
+                    return None
+                query = query.where(UsageEvent.account_id == found)
+            requests, tokens_in, tokens_out, cost = (await session.execute(query)).one()
+            notices = (
+                await session.execute(
+                    select(Notification).where(Notification.kind == "swap").order_by(Notification.id.desc()).limit(5)
                 )
-            )
-            del row
-            from aiswap.models import UsageEvent as UE  # noqa: PLC0415
-
-            agg = await session.execute(
-                select(
-                    func.count().label("n"),
-                    func.coalesce(func.sum(UE.tokens_in), 0),
-                    func.coalesce(func.sum(UE.tokens_out), 0),
-                    func.coalesce(func.sum(UE.cost_micros), 0),
-                )
-            )
-            r = agg.one()
-            swaps = [{"ts": n.ts, "title": n.title, "detail": n.detail} for n in events if n.kind == "swap"]
+            ).scalars()
             return {
-                "requests": r[0],
-                "tokens_in": r[1],
-                "tokens_out": r[2],
-                "cost_micros": r[3],
-                "cost_usd": r[3] / 1_000_000,
-                "recent_swaps": swaps,
+                "period": period,
+                "requests": requests,
+                "tokens_in": tokens_in,
+                "tokens_out": tokens_out,
+                "cost_micros": cost,
+                "cost_usd": cost / 1_000_000,
+                "recent_swaps": [{"ts": n.ts, "title": n.title, "detail": n.detail} for n in notices],
             }
 
     data = asyncio.run(_show())
+    if data is None:
+        errors.print(f"no account '{account}'", markup=False)
+        raise typer.Exit(1)
     if as_json:
         console.print_json(json.dumps(data))
-    else:
-        cost = (
-            f"est. cost: ${data['cost_usd']:.4f}"
-            if data["cost_micros"] or not data["requests"]
-            else "est. cost: $0 (no price known for these models; see the Models page)"
-        )
-        console.print(f"requests: {data['requests']}  tokens: {data['tokens_in']}/{data['tokens_out']}  {cost}")
-        for swap in data["recent_swaps"]:
-            console.print(f"  swap {swap['ts'][:16]} {swap['title']} ({swap['detail']})")
+        return
+    cost = (
+        f"est. cost: ${data['cost_usd']:.4f}"
+        if data["cost_micros"] or not data["requests"]
+        else "est. cost: $0 (no price known for these models; see the Models page)"
+    )
+    console.print(
+        f"{period}  requests: {data['requests']}  tokens: {data['tokens_in']}/{data['tokens_out']}  {cost}",
+        markup=False,
+    )
+    for swap in data["recent_swaps"]:
+        console.print(f"  swap {swap['ts'][:16]} {swap['title']} ({swap['detail']})", markup=False)
+
+
+notifications_app = typer.Typer(help="the notification center in the terminal", no_args_is_help=True)
+app.add_typer(notifications_app, name="notifications")
+
+
+@notifications_app.command("list")
+def notifications_list(
+    unread: bool = typer.Option(False, "--unread"), as_json: bool = typer.Option(False, "--json")
+) -> None:
+    async def _list() -> list[dict[str, Any]]:
+        async with _sessionmaker()() as session:
+            return [
+                {"id": n.id, "ts": n.ts, "kind": n.kind, "title": n.title, "detail": n.detail, "read": n.read}
+                for n in await list_notifications(session, unread)
+            ]
+
+    rows = asyncio.run(_list())
+    if as_json:
+        console.print_json(json.dumps(rows))
+        return
+    for row in rows:
+        new = " " if row["read"] else "*"
+        console.print(f"{new} #{row['id']} {row['ts'][:16]} {row['title']}: {row['detail']}", markup=False)
+
+
+@notifications_app.command("read")
+def notifications_read(
+    ids: list[int] = typer.Argument(None), everything: bool = typer.Option(False, "--all")  # noqa: B008
+) -> None:
+    """Mark notifications as read: by id, or --all."""
+    if not ids and not everything:
+        raise typer.BadParameter("give notification ids or --all")
+
+    async def _read() -> int:
+        async with _sessionmaker()() as session:
+            unread = set((await session.execute(select(Notification.id).where(Notification.read.is_(False)))).scalars())
+            chosen = list(unread if everything else unread & set(ids))
+            await mark_read(session, chosen)
+            await session.commit()
+            return len(chosen)
+
+    console.print(f"marked {asyncio.run(_read())} as read")
 
 
 caps_app = typer.Typer(help="spend and request caps per account", no_args_is_help=True)
@@ -614,9 +684,13 @@ async def caps_take_off(session_factory: Any, account_id: int, kind: str) -> str
 
 
 @caps_app.command("list")
-def caps_list() -> None:
+def caps_list(as_json: bool = typer.Option(False, "--json")) -> None:
     """Show every cap with the account it protects."""
     rows = asyncio.run(caps_overview(_sessionmaker()))
+    if as_json:
+        keys = ("account", "kind", "limit", "on_breach")
+        console.print_json(json.dumps([dict(zip(keys, row, strict=True)) for row in rows]))
+        return
     if not rows:
         console.print("no caps set")
     for label, kind, limit, on_breach in rows:
