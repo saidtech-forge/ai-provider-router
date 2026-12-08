@@ -35,6 +35,7 @@ dev = [
     "mypy>=1.14",
     "keyrings-alt>=5",
     "httpx>=0.28",
+    "pyinstaller>=6.22.3",
 ]
 
 [build-system]
