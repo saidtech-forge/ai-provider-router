@@ -206,3 +206,84 @@ def test_usage_is_filtered_by_period_group_account_and_client(gw, mock_server):
     assert (count(), count("--day"), count("--group", "m1"), count("--client", "cli")) == (2, 2, 1, 1)
     assert (count("--account", "two"), count("--account", str(first))) == (1, 1)
     gw.invoke("usage", "show", "--account", "nobody", code=1)
+
+
+def export_file(tmp_path: Any, accounts: list[dict[str, Any]], **sections: Any) -> str:
+    rows = [{"provider": "openai", "kind": "api_key", **account} for account in accounts]
+    file = tmp_path / "in.json"
+    file.write_text(json.dumps({"accounts": rows, **sections}), encoding="utf-8")
+    return str(file)
+
+
+def test_import_changes_nothing_that_exists(gw, mock_server, tmp_path, monkeypatch):
+    monkeypatch.setattr(aiswap_db, "get_engine", lambda: gw.engine)
+    account_id = gw.seed(mock_server, "mine", group="my-model")
+    gw.add(AccountQuota(account_id=account_id, kind="daily_usd", limit_value=1_000_000, on_breach="disable"))
+    file = export_file(
+        tmp_path,
+        [{"label": "mine"}, {"label": "other"}],
+        pools=[{"group_name": "my-model", "position": 1, "account_label": "other"}],
+        caps=[{"account_label": "mine", "kind": "daily_usd", "limit_value": 999, "on_breach": "demote"}],
+    )
+
+    gw.invoke("import", file)
+
+    assert [(c.limit_value, c.on_breach) for c in gw.rows(AccountQuota)] == [(1_000_000, "disable")]
+    assert [p.account_id for p in gw.rows(PoolEntry)] == [account_id]
+
+
+def test_import_keeps_disabled_accounts_off_and_skips_subscriptions(gw, tmp_path, monkeypatch):
+    monkeypatch.setattr(aiswap_db, "get_engine", lambda: gw.engine)
+    file = export_file(
+        tmp_path,
+        [{"label": "off", "state": "disabled"}, {"label": "plan", "kind": "oauth_subscription"}],
+    )
+
+    assert "connect again on the dashboard: plan" in gw.invoke("import", file)
+
+    [account] = gw.rows(Account)
+    gw.invoke("accounts", "edit", str(account.id), "--api-key", "key-ok")
+    assert [(a.label, a.state) for a in gw.rows(Account)] == [("off", "disabled")]
+
+
+@pytest.mark.parametrize(
+    "accounts, pools",
+    [
+        ([{"label": ["x"]}], []),
+        ([{"label": "a"}, {"label": "a"}], []),
+        ([{"label": "a"}], [{"group_name": "g", "position": 1, "account_label": "a"}] * 2),
+    ],
+)
+def test_import_refuses_rows_the_database_would_reject(gw, tmp_path, monkeypatch, accounts, pools):
+    monkeypatch.setattr(aiswap_db, "get_engine", lambda: gw.engine)
+
+    gw.invoke("import", export_file(tmp_path, accounts, pools=pools), code=1)
+
+    assert gw.rows(Account) == []
+
+
+def test_a_check_without_a_stored_key_does_not_make_an_account_routable(gw, mock_server):
+    account = keyless(mock_server, "restored")
+    account.state = "unverified"
+    gw.add(account)
+
+    assert "--new-key" in gw.invoke("accounts", "verify", str(gw.rows(Account)[0].id))
+
+    assert [a.state for a in gw.rows(Account)] == ["unverified"]
+
+
+def test_a_label_that_looks_like_markup_does_not_crash(gw, mock_server):
+    account_id = gw.seed(mock_server, "acc")
+
+    gw.invoke("accounts", "edit", str(account_id), "--label", "a[/b]")
+
+    assert "a[/b]" in gw.invoke("accounts", "list")
+
+
+def test_a_new_key_on_a_cap_disabled_account_is_checked(gw, mock_server):
+    account_id = gw.seed(mock_server, "acc", state="disabled")
+
+    gw.invoke("accounts", "edit", str(account_id), "--api-key", "key-ok")
+
+    assert [a.state for a in gw.rows(Account)] == ["active"]
+

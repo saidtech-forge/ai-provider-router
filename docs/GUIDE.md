@@ -46,6 +46,8 @@ aiswap accounts list
   account is checked as it is added and is not routed while `unverified`. A provider the gateway
   cannot check stays unused: give it a URL with `aiswap accounts edit <id> --base-url URL`.
 - `aiswap accounts edit <id> --label NAME | --base-url URL | --new-key` changes an account; `aiswap accounts disable <id>` takes it out of routing.
+- `aiswap pools test <model>`, `aiswap usage show --day --account <label>`, `aiswap notifications list --unread`.
+- `aiswap export backup.json` / `aiswap import backup.json`: keys are never in the file (enter each again), subscriptions are connected again, and nothing that already exists is changed.
 - **Several accounts of the same provider** work: add as many keys as you like (two Claude keys,
   several OpenAI-compatible endpoints). Each has its own model list, so a model is routed to the
   accounts that list it, and a limit on one key moves the request to the next.

@@ -1,11 +1,11 @@
 # Contract: CLI (`aiswap`)
 
-Typer + Rich. `--locale en|ar` global flag (default from settings); errors to stderr, data to stdout; `--json` on list commands for scripts.
+Typer + Rich. the CLI prints English (no `--locale` flag yet); errors to stderr, data to stdout; `--json` on list commands for scripts.
 
 | Command | Purpose |
 |---|---|
 | `aiswap init` | Wizard: paths, locale, generate proxy token, first account, first pool (FR-014) |
-| `aiswap serve [--no-tray] [--port]` | Run gateway in foreground |
+| `aiswap serve [--no-jobs] [--port]` | Run gateway in foreground |
 | `aiswap tray` | Tray icon + embedded serve |
 | `aiswap service install` / `uninstall [--purge-keys]` | Autostart register/remove (R7); purge wipes keyring entries (AC-27) |
 | `aiswap accounts add|list|edit|enable|disable|remove|verify` | Account CRUD (AC-2); add prompts for key (hidden input) → keyring |
@@ -17,8 +17,8 @@ Typer + Rich. `--locale en|ar` global flag (default from settings); errors to st
 | `aiswap notifications list|read` | Center feed in terminal |
 | `aiswap clients` | Print config snippets per installed tool + limitation matrix (AC-18) |
 | `aiswap refresh` | Catalog refresh now (AC-11) |
-| `aiswap update-check` / `aiswap update` | Engine release check / guided upgrade (FR-020) |
+| `aiswap update-check` | Release check (FR-020); the guided `update` is deferred (see tasks.md) |
 | `aiswap doctor` | One-screen diagnostics (AC-15) |
-| `aiswap export [path]` / `aiswap import <path>` | Non-secret backup (FR-019) |
+| `aiswap export [path]` / `aiswap import <path>` | Non-secret backup (FR-019); import only adds what is missing |
 
-Exit codes: 0 ok; 1 usage; 2 state conflict (e.g. keyring unavailable, port busy); doctor failures exit 2 with per-check report.
+Exit codes: 0 ok; 1 not found or unreadable input (a missing or invalid option exits 2); 2 state conflict (e.g. keyring unavailable, port busy); doctor failures exit 2 with per-check report.

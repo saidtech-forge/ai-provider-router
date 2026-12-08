@@ -454,6 +454,7 @@ async def delete_account(request: Request, account_id: int, confirm: bool = Fals
 
 
 PENDING_CHECK = "provider-native check pending for this provider"
+NO_CREDENTIAL = "no credential stored"
 
 
 async def _provider_check(account: Account) -> tuple[bool, str]:
@@ -476,7 +477,7 @@ async def _provider_check(account: Account) -> tuple[bool, str]:
         return False, PENDING_CHECK
     url, headers = target
     if not headers:
-        return False, "no credential stored"
+        return False, NO_CREDENTIAL
     async with httpx.AsyncClient(timeout=15) as client:
         response = await client.get(url, headers=headers)
     rejected = response.status_code in {401, 403}
@@ -494,8 +495,8 @@ async def verify_account_now(session_factory: Any, account_id: int) -> tuple[boo
         ok, detail = await _provider_check(account)
     except Exception as exc:  # noqa: BLE001
         ok, detail = False, str(exc)
-    if not ok and detail == PENDING_CHECK:
-        return ok, detail  # nothing to check against: the account stays as it is
+    if not ok and detail in {PENDING_CHECK, NO_CREDENTIAL}:
+        return ok, detail  # nothing to check: the account stays as it is
     async with session_factory() as session:
         row = await session.get(Account, account_id)
         if row is not None and row.state not in {"disabled", "unsupported"}:  # a check never re-enables

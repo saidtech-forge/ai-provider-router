@@ -32,9 +32,12 @@ swaps happen and are announced. Use the dashboard (`http://127.0.0.1:8787`) or C
 management:
 
 ```powershell
-uv run aiswap accounts add|list|enable|disable|remove|verify
+uv run aiswap accounts add|list|edit|enable|disable|remove|verify
 uv run aiswap pools set <model> --order acc-a,acc-b     # optional: pin an order for one model
-uv run aiswap usage show     # requests, tokens, recent swaps (dollar costs are list-price estimates)
+uv run aiswap pools test <model>                        # check each account that would serve it
+uv run aiswap usage show     # this month: requests, tokens, recent swaps (costs are list-price estimates)
+uv run aiswap notifications list --unread
+uv run aiswap export backup.json   # and `import backup.json`; keys are never in the file
 uv run aiswap doctor         # one-screen diagnostics
 uv run aiswap clients        # copy-paste configs for every tool + limitations
 uv run aiswap refresh        # refresh each account's model list now

@@ -213,7 +213,7 @@ def accounts_add(
         async with sm() as session:
             exists = (await session.execute(select(Account).where(Account.label == label))).scalars().first()
             if exists is not None:
-                console.print(f"[red]label '{label}' already exists[/red]")
+                console.print(f"label '{label}' already exists", markup=False)
                 return 1
             from aiswap.api.management import endpoint_for  # noqa: PLC0415
 
@@ -227,7 +227,7 @@ def accounts_add(
             secrets.set_secret(account.id, "api_key", api_key)
             session.add(account)
             await session.commit()
-            console.print(f"[green]added account #{account.id} '{label}'[/green]")
+            console.print(f"added account #{account.id} '{label}'", markup=False)
             await _report_verification(sm, account.id)
             return 0
 
@@ -236,7 +236,7 @@ def accounts_add(
 
 async def _report_verification(session_factory: Any, account_id: int) -> None:
     """A new account is routed only once it is verified: check it now and say what happened."""
-    from aiswap.api.management import PENDING_CHECK, verify_account_now  # noqa: PLC0415
+    from aiswap.api.management import NO_CREDENTIAL, PENDING_CHECK, verify_account_now  # noqa: PLC0415
 
     outcome = await verify_account_now(session_factory, account_id)
     if outcome is None:
@@ -245,6 +245,8 @@ async def _report_verification(session_factory: Any, account_id: int) -> None:
     again = f"`aiswap accounts verify {account_id}`"
     if ok:
         console.print(f"[green]verified ({detail}): the account takes part in routing[/green]")
+    elif detail == NO_CREDENTIAL:
+        console.print(f"[yellow]{detail}: run `aiswap accounts edit {account_id} --new-key`[/yellow]")
     elif detail == PENDING_CHECK:
         fix = f"`aiswap accounts edit {account_id} --base-url URL`"
         console.print(f"[yellow]{detail}: it stays unused. Run {fix}[/yellow]")
@@ -284,7 +286,8 @@ def accounts_list(as_json: bool = typer.Option(False, "--json")) -> None:
         console.print_json(json.dumps(rows))
     else:
         for row in rows:
-            console.print(f"#{row['id']} {row['label']} [{row['provider']}] {row['kind']} → {row['state']}")
+            line = f"#{row['id']} {row['label']} [{row['provider']}] {row['kind']} → {row['state']}"
+            console.print(line, markup=False)
 
 
 @accounts_app.command("remove")
@@ -326,7 +329,7 @@ async def _set_enabled(account_id: int, enabled: bool) -> int:
             account.state, account.disabled_reason = "unverified" if recheck else "active", None
         await audit(session, "cli", "accounts.edit", f"account:{account_id}", f"enabled={enabled}")
         await session.commit()
-        console.print(f"[green]{account.label} → {account.state}[/green]")
+        console.print(f"{account.label} → {account.state}", markup=False)
     if recheck:
         await _report_verification(sm, account_id)
     return 0
@@ -371,21 +374,23 @@ def accounts_edit(
                 errors.print("[red]a subscription login has no key or URL to change; connect it again[/red]")
                 return 2
             if label and not await rename_account(session, account, label):
-                errors.print(f"[red]label '{label}' already exists[/red]")
+                errors.print(f"label '{label}' already exists", markup=False)
                 return 2
             if base_url:
                 account.provider, account.base_url_override = endpoint_for(account.provider, base_url)
             if api_key:
                 account.secret_refs = secrets.refs_for(account.id, ["api_key"])
                 secrets.set_secret(account.id, "api_key", api_key)
-            recheck = bool(base_url or api_key) and account.state not in {"disabled", "unsupported"}
+            # an account a cap disabled comes back on its own, so it needs the check now
+            held = account.state == "unsupported" or account.disabled_reason == "disabled by owner"
+            recheck = bool(base_url or api_key) and not held
             if recheck:
                 account.state = "unverified"
                 await session.execute(delete(Cooldown).where(Cooldown.account_id == account_id))
             changed = [n for n, v in (("label", label), ("base_url", base_url), ("api_key", api_key)) if v]
             await audit(session, "cli", "accounts.edit", f"account:{account_id}", ",".join(changed))
             await session.commit()
-            console.print(f"[green]updated {account.label}: {', '.join(changed)}[/green]")
+            console.print(f"updated {account.label}: {', '.join(changed)}", markup=False)
         if recheck:
             await _report_verification(sm, account_id)
         return 0
@@ -1031,9 +1036,12 @@ def import_(path: Path) -> None:
     except ValueError as exc:
         errors.print(str(exc), markup=False)
         raise typer.Exit(1) from None
-    for account_id, label, kind in result.added:
-        todo = f"accounts edit {account_id} --new-key" if kind == "api_key" else f"accounts verify {account_id}"
-        console.print(f"added #{account_id} {label}: run `aiswap {todo}`", markup=False)
+    for account_id, label, state in result.added:
+        note = " (disabled, as in the file)" if state == "disabled" else ""
+        todo = f"`aiswap accounts edit {account_id} --new-key`"
+        console.print(f"added #{account_id} {label}{note}: run {todo}", markup=False)
+    if result.skipped:
+        console.print(f"not restored, connect again on the dashboard: {', '.join(result.skipped)}", markup=False)
     if result.kept:
         console.print(f"left as they were: {', '.join(result.kept)}", markup=False)
 
