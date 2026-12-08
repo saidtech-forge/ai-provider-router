@@ -207,9 +207,11 @@ async def test_side_tasks_get_the_cheapest_flat_model_and_the_owner_may_choose(s
         [
             CatalogEntry(provider="claude-max", model_id="claude-haiku-4-5"),  # a plan's rows carry no price
             CatalogEntry(provider="claude-max", model_id="claude-sonnet-5"),
+            CatalogEntry(provider="claude-max", model_id="claude-fable-9"),  # sorts first by name, costs most
             priced("chatgpt-plus", "gpt-5-mini", 150_000, 600_000),
             priced("key", "claude-haiku-4-5", 1_000_000, 5_000_000),  # micro-USD per 1M tokens
             priced("key", "claude-sonnet-5", 3_000_000, 15_000_000),
+            priced("key", "claude-fable-9", 10_000_000, 50_000_000),
             priced("ollama", "llama-small", 0, 0),
             priced("zai", "glm-5.3", 560_000, 1_760_000),
             priced("zai", "glm-flash", 60_000, 200_000),
@@ -236,6 +238,10 @@ async def test_side_tasks_get_the_cheapest_flat_model_and_the_owner_may_choose(s
     for label in ("claude-max", "chatgpt-plus"):
         await put(label, "disabled")
     assert await sidemodel.pick(session) == ("llama-small", "local server")  # then servers on this PC
+    await put("claude-max", "active")  # one plan left: its cheapest model by list price, not by name
+    assert await sidemodel.pick(session) == ("claude-haiku-4-5", "flat-rate plan")
+    assert await sidemodel.pick(session, main_model="claude-fable-9") == ("claude-haiku-4-5", "flat-rate plan")
+    await put("claude-max", "disabled")
 
     await put("ollama", "disabled")
     assert await sidemodel.pick(session) == ("glm-flash", "$0.06 per 1M input tokens")  # then the cheapest paid one

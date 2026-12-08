@@ -46,16 +46,17 @@ async def pick(session: AsyncSession, preferred: str = "", main_model: str | Non
     accounts = (await session.execute(select(Account).where(Account.state.not_in(list(SKIP_STATES))))).scalars().all()
     classes = {catalog.catalog_key(account): _account_class(account) for account in accounts}
     rows = (await session.execute(select(CatalogEntry).where(CatalogEntry.status != "retired"))).scalars().all()
+    # Per model: the best account class it is listed on, and its lowest known list price wherever that
+    # is stated (a plan's own rows carry no price; the same model on an API-key account does).
     best: dict[str, tuple[int, ...]] = {}
     for row in rows:
-        account_class = classes.get(row.provider)
-        if account_class is None:
+        if row.provider not in classes:
             continue
-        rank: tuple[int, ...] = (
-            account_class, int(row.price_in_micros is None), row.price_in_micros or 0, row.price_out_micros or 0
-        )
-        if row.model_id not in best or rank < best[row.model_id]:
-            best[row.model_id] = rank
+        model_class, unknown, price_in, price_out = best.get(row.model_id, (classes[row.provider], 1, 0, 0))
+        model_class = min(model_class, classes[row.provider])
+        if row.price_in_micros is not None and (unknown or row.price_in_micros < price_in):
+            unknown, price_in, price_out = 0, row.price_in_micros, row.price_out_micros or 0
+        best[row.model_id] = (model_class, unknown, price_in, price_out)
     if preferred:
         if preferred in best:
             return preferred, f"your choice, {_why(best[preferred])}"

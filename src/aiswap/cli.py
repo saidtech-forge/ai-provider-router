@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,17 @@ from aiswap.config import Settings, set_setting
 from aiswap.models import Account, AccountQuota, Notification, PoolEntry
 from aiswap.proxy.app import create_app
 from aiswap.proxy.context import AppState, generate_token, hash_token
+
+
+def _utf8_stdio() -> None:
+    """Piped output on Windows is written in the ANSI code page, which cannot hold the arrows and the
+    Arabic this CLI prints: a redirected `aiswap configure` died on its own arrow. UTF-8 holds both."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure") and (stream.encoding or "").lower() != "utf-8":
+            stream.reconfigure(encoding="utf-8")
+
+
+_utf8_stdio()
 
 app = typer.Typer(help="aiswap — local AI provider swap gateway", no_args_is_help=True)
 console = Console()
@@ -424,6 +436,10 @@ def _shown_limit(kind: str, value: int) -> str:
     return f"${value / 1_000_000:g}" if kind.endswith("_usd") else f"{value} requests"
 
 
+def _window(kind: str) -> str:
+    return {"rpm": "minute", "daily": "day", "monthly": "month"}[kind.split("_")[0]]
+
+
 async def caps_overview(session_factory: Any) -> list[tuple[str, str, str, str]]:
     """(account label, kind, shown limit, on breach) for every cap."""
     async with session_factory() as session:
@@ -519,7 +535,7 @@ def caps_set(
         console.print(f"[red]no account has id {account_id} (see `aiswap accounts list`)[/red]")
         raise typer.Exit(1)
     console.print(
-        f"[green]{label}: at most {_shown_limit(kind, value)} per {kind.split('_')[0]}, then {on_breach}[/green]"
+        f"[green]{label}: at most {_shown_limit(kind, value)} per {_window(kind)}, then {on_breach}[/green]"
     )
 
 
