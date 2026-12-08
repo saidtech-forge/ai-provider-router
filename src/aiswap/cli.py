@@ -16,6 +16,7 @@ from sqlalchemy import delete, func, select
 
 from aiswap import backup, secrets
 from aiswap import db as aiswap_db
+from aiswap import update as updater
 from aiswap.audit import audit
 from aiswap.catalog import rename_account
 from aiswap.config import Settings, set_setting
@@ -860,20 +861,16 @@ def service_uninstall(purge_keys: bool = typer.Option(False, "--purge-keys")) ->
     console.print(uninstall(purge_keys))
 
 
+@app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True}, add_help_option=False)
+def update(ctx: typer.Context) -> None:
+    """Upgrade the provider engine (LiteLLM) and report new providers; --check only reports."""
+    raise typer.Exit(updater.main(ctx.args))
+
+
 @app.command()
 def update_check() -> None:
-    """Check for a newer aiswap release on PyPI (honest stub: reports only)."""
-    import httpx  # noqa: PLC0415
-
-    try:
-        response = httpx.get("https://pypi.org/pypi/aiswap/json", timeout=10)
-        if response.status_code == 200:
-            latest = response.json()["info"]["version"]
-            console.print(f"latest published: {latest} (local: 0.1.0)")
-        else:
-            console.print("not published yet — update via git pull + uv sync")
-    except Exception:  # noqa: BLE001
-        console.print("not published yet — update via git pull + uv sync")
+    """Report whether a newer provider engine exists (same as `update --check`)."""
+    raise typer.Exit(updater.main(["--check"]))
 
 
 configure_app = typer.Typer(help="auto-configure client tools to use the gateway", no_args_is_help=True)

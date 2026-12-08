@@ -20,7 +20,7 @@ analysis = Analysis(
     ["entry.py"],
     datas=datas,
     hiddenimports=hiddenimports,
-    excludes=["pytest", "mypy"],
+    excludes=["pytest", "mypy", "keyrings.alt"],  # keyrings.alt stores secrets in plain text: CI only
 )
 pyz = PYZ(analysis.pure)
 

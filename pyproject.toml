@@ -25,7 +25,7 @@ dependencies = [
 ]
 
 [project.scripts]
-aiswap = "aiswap.cli:main"
+aiswap = "aiswap.__main__:run"
 
 [dependency-groups]
 dev = [

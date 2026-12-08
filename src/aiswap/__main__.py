@@ -31,6 +31,10 @@ def run() -> None:
     ensure_streams()
     if getattr(sys, "frozen", False):
         hold_install_mutex()
+    if sys.argv[1:2] == ["update"]:
+        from aiswap import update  # noqa: PLC0415 - must run without the engine loaded
+
+        raise SystemExit(update.main(sys.argv[2:]))
     from aiswap.cli import main  # noqa: PLC0415 - rich and uvicorn bind the streams at import
 
     main()
