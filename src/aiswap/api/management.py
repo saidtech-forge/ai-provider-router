@@ -403,8 +403,8 @@ async def patch_account(request: Request, account_id: int, body: AccountPatch) -
         account = await session.get(Account, account_id)
         if account is None:
             return JSONResponse({"detail": "not found"}, status_code=404)
-        if body.label:
-            account.label = body.label
+        if body.label and not await catalog.rename_account(session, account, body.label):
+            return JSONResponse({"detail": f"label '{body.label}' already exists"}, status_code=409)
         if body.tos_ack is not None:
             account.tos_ack = body.tos_ack
         recheck = False

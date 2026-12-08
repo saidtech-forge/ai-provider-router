@@ -13,7 +13,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aiswap import secrets
@@ -43,6 +43,18 @@ NATIVE_MODELS: dict[str, dict[str, Any]] = {
 def catalog_key(account: Account) -> str:
     """One catalogue per account: two keys of the same provider can list different models."""
     return account.label
+
+
+async def rename_account(session: AsyncSession, account: Account, label: str) -> bool:
+    """Rename an account and move its catalogue with it (rows are keyed by label). False when taken."""
+    if label == account.label:
+        return True
+    if (await session.execute(select(Account.id).where(Account.label == label))).first() is not None:
+        return False
+    await session.execute(delete(CatalogEntry).where(CatalogEntry.provider == label))
+    await session.execute(update(CatalogEntry).where(CatalogEntry.provider == account.label).values(provider=label))
+    account.label = label
+    return True
 
 
 def display_provider(account: Account) -> str:

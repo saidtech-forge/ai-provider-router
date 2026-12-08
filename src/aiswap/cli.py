@@ -12,12 +12,14 @@ from typing import Any
 import typer
 from rich.console import Console
 from rich.prompt import Prompt
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from aiswap import db as aiswap_db
 from aiswap import secrets
+from aiswap.audit import audit
+from aiswap.catalog import rename_account
 from aiswap.config import Settings, set_setting
-from aiswap.models import Account, AccountQuota, Notification, PoolEntry
+from aiswap.models import Account, AccountQuota, Cooldown, Notification, PoolEntry
 from aiswap.proxy.app import create_app
 from aiswap.proxy.context import AppState, generate_token, hash_token
 
@@ -34,6 +36,7 @@ _utf8_stdio()
 
 app = typer.Typer(help="aiswap — local AI provider swap gateway", no_args_is_help=True)
 console = Console()
+errors = Console(stderr=True)
 LOCALE = {"en": "en", "ar": "ar"}
 
 
@@ -242,7 +245,8 @@ async def _report_verification(session_factory: Any, account_id: int) -> None:
     if ok:
         console.print(f"[green]verified ({detail}): the account takes part in routing[/green]")
     elif detail == PENDING_CHECK:
-        console.print(f"[yellow]{detail}: it stays unused. Remove it and add it again with --base-url[/yellow]")
+        fix = f"`aiswap accounts edit {account_id} --base-url URL`"
+        console.print(f"[yellow]{detail}: it stays unused. Run {fix}[/yellow]")
     else:
         console.print(f"[yellow]check failed ({detail}): marked unhealthy. Fix it, then run {again}[/yellow]")
 
@@ -304,29 +308,88 @@ def accounts_remove(account_id: int, confirm: bool = typer.Option(True)) -> None
     asyncio.run(_remove())
 
 
+async def _set_enabled(account_id: int, enabled: bool) -> int:
+    sm = _sessionmaker()
+    async with sm() as session:
+        account = await session.get(Account, account_id)
+        if account is None:
+            errors.print(f"[red]no account #{account_id}[/red]")
+            return 1
+        if enabled and account.kind == "oauth_subscription" and not account.tos_ack:
+            errors.print("[red]acknowledge the provider's terms on the dashboard first[/red]")
+            return 2
+        recheck = enabled and account.state in {"disabled", "unsupported", "unverified"}
+        if not enabled:
+            account.state, account.disabled_reason = "disabled", "disabled by owner"
+        else:
+            account.state, account.disabled_reason = "unverified" if recheck else "active", None
+        await audit(session, "cli", "accounts.edit", f"account:{account_id}", f"enabled={enabled}")
+        await session.commit()
+        console.print(f"[green]{account.label} → {account.state}[/green]")
+    if recheck:
+        await _report_verification(sm, account_id)
+    return 0
+
+
 @accounts_app.command("enable")
 def accounts_enable(account_id: int, disable: bool = typer.Option(False, "--disable")) -> None:
-    async def _toggle() -> None:
+    """Put an account back into service (it is checked again first)."""
+    raise typer.Exit(asyncio.run(_set_enabled(account_id, not disable)))
+
+
+@accounts_app.command("disable")
+def accounts_disable(account_id: int) -> None:
+    """Take an account out of routing until you enable it."""
+    raise typer.Exit(asyncio.run(_set_enabled(account_id, False)))
+
+
+@accounts_app.command("edit")
+def accounts_edit(
+    account_id: int,
+    label: str = typer.Option("", help="new label"),
+    base_url: str = typer.Option("", help="new base URL"),
+    api_key: str = typer.Option("", help="new API key (or --new-key to type it hidden)"),
+    new_key: bool = typer.Option(False, "--new-key", help="prompt for a new API key"),
+) -> None:
+    """Change an account's label, base URL or API key; a new URL or key is checked again."""
+    if new_key:
+        api_key = typer.prompt("API key", hide_input=True)
+    if not (label or base_url or api_key):
+        raise typer.BadParameter("give --label, --base-url, --api-key or --new-key")
+
+    async def _edit() -> int:
+        from aiswap.api.management import endpoint_for  # noqa: PLC0415
+
         sm = _sessionmaker()
         async with sm() as session:
             account = await session.get(Account, account_id)
             if account is None:
-                console.print("[red]not found[/red]")
-                return
-            recheck = not disable and account.state in {"disabled", "unverified"}
-            if disable:
-                account.state = "disabled"
-                account.disabled_reason = "disabled by owner"
-            else:
-                account.state = "unverified" if recheck else "active"
-                account.disabled_reason = None
+                errors.print(f"[red]no account #{account_id}[/red]")
+                return 1
+            if (base_url or api_key) and account.kind != "api_key":
+                errors.print("[red]a subscription login has no key or URL to change; connect it again[/red]")
+                return 2
+            if label and not await rename_account(session, account, label):
+                errors.print(f"[red]label '{label}' already exists[/red]")
+                return 2
+            if base_url:
+                account.provider, account.base_url_override = endpoint_for(account.provider, base_url)
+            if api_key:
+                account.secret_refs = secrets.refs_for(account.id, ["api_key"])
+                secrets.set_secret(account.id, "api_key", api_key)
+            recheck = bool(base_url or api_key) and account.state not in {"disabled", "unsupported"}
+            if recheck:
+                account.state = "unverified"
+                await session.execute(delete(Cooldown).where(Cooldown.account_id == account_id))
+            changed = [n for n, v in (("label", label), ("base_url", base_url), ("api_key", api_key)) if v]
+            await audit(session, "cli", "accounts.edit", f"account:{account_id}", ",".join(changed))
             await session.commit()
-            console.print(f"[green]{account.label} → {account.state}[/green]")
-
+            console.print(f"[green]updated {account.label}: {', '.join(changed)}[/green]")
         if recheck:
             await _report_verification(sm, account_id)
+        return 0
 
-    asyncio.run(_toggle())
+    raise typer.Exit(asyncio.run(_edit()))
 
 
 pools_app = typer.Typer(

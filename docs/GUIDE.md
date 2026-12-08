@@ -44,7 +44,8 @@ aiswap accounts list
 - Keys go straight into **Windows Credential Manager** — never into a file.
 - `aiswap accounts verify <id>` runs a cheap test call; enable/disable any account instantly. A new
   account is checked as it is added and is not routed while `unverified`. A provider the gateway
-  cannot check stays unused: remove it and add it again with `--base-url`.
+  cannot check stays unused: give it a URL with `aiswap accounts edit <id> --base-url URL`.
+- `aiswap accounts edit <id> --label NAME | --base-url URL | --new-key` changes an account; `aiswap accounts disable <id>` takes it out of routing.
 - **Several accounts of the same provider** work: add as many keys as you like (two Claude keys,
   several OpenAI-compatible endpoints). Each has its own model list, so a model is routed to the
   accounts that list it, and a limit on one key moves the request to the next.
