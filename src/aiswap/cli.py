@@ -22,7 +22,7 @@ from aiswap.config import Settings, set_setting
 from aiswap.models import Account, AccountQuota, Cooldown, Notification, PoolEntry, UsageEvent, iso_now
 from aiswap.notifier import list_notifications, mark_read
 from aiswap.proxy.app import create_app
-from aiswap.proxy.context import AppState, generate_token, hash_token
+from aiswap.proxy.context import AppState, ensure_token
 
 
 def _utf8_stdio() -> None:
@@ -51,20 +51,12 @@ async def _load_settings() -> Settings:
         return await Settings.load(session)
 
 
-async def _ensure_token() -> str:
-    sm = _sessionmaker()
-    async with sm() as session:
-        settings = await Settings.load(session)
-        await session.close()
-        if settings.proxy_token_hash:
-            existing = secrets.get_proxy_token()
-            return existing or ""
-        token = generate_token()
-        await set_setting(session, "proxy_token_hash", hash_token(token))
-        secrets.set_proxy_token(token)
-        await session.commit()
-        console.print(f"[green]generated proxy token (also stored in credential manager):[/green] {token}")
-        return token
+async def _ensure_token() -> None:
+    token = await ensure_token(_sessionmaker())
+    if token:
+        console.print(
+            f"[green]generated proxy token (also stored in credential manager):[/green] {token}", soft_wrap=True
+        )
 
 
 @app.command()
@@ -74,15 +66,10 @@ def init() -> None:
 
     async def _init() -> None:
         await aiswap_db.init_db(aiswap_db.get_engine())
+        await _ensure_token()
         sm = _sessionmaker()
         async with sm() as session:
             await set_setting(session, "locale", locale)
-            settings = await Settings.load(session)
-            if not settings.proxy_token_hash:
-                token = generate_token()
-                await set_setting(session, "proxy_token_hash", hash_token(token))
-                await session.commit()
-                console.print(f"[green]Proxy token (save it):[/green] {token}")
             label = Prompt.ask("Account label (e.g. openai-main)")
             provider = Prompt.ask("Provider (openai/anthropic/gemini/openrouter/...)", default="openai")
             api_key = Prompt.ask("API key", password=True)

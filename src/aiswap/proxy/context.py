@@ -9,8 +9,9 @@ from typing import Any
 
 from fastapi import Request
 
+from aiswap import secrets
 from aiswap.answers import AnswerCache
-from aiswap.config import Settings
+from aiswap.config import Settings, set_setting
 from aiswap.proxy.errors import ProtocolErrors
 from aiswap.proxy.streaming import ChainRunner, RequestMeta
 
@@ -37,8 +38,6 @@ class AppState:
         if self._spa_token_fn is not None:
             return self._spa_token_fn()
         try:
-            from aiswap import secrets  # noqa: PLC0415
-
             return secrets.get_proxy_token()
         except Exception:  # noqa: BLE001 — dashboard must render even if keyring hiccups
             return None
@@ -50,6 +49,18 @@ def hash_token(token: str) -> str:
 
 def generate_token() -> str:
     return pysecrets.token_urlsafe(32)
+
+
+async def ensure_token(session_factory: Any) -> str | None:
+    """Create the proxy token on first use. Returns it only when it was just created."""
+    async with session_factory() as session:
+        if (await Settings.load(session)).proxy_token_hash:
+            return None
+        token = generate_token()
+        secrets.set_proxy_token(token)
+        await set_setting(session, "proxy_token_hash", hash_token(token))
+        await session.commit()
+        return token
 
 
 class GatewayAuthError(Exception):

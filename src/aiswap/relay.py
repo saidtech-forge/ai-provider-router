@@ -26,6 +26,7 @@ import os
 import re
 import secrets as pysecrets
 import shutil
+import subprocess
 import tempfile
 import time
 import uuid
@@ -45,6 +46,7 @@ WEB_TOOLS = ("WebSearch", "WebFetch")
 IDLE_S = 900  # a session waits this long for the caller's next message or tool results
 TOOL_TIMEOUT_MS = IDLE_S * 1000
 MAX_TURNS = "100"
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # the windowless exe must not flash consoles
 MAX_LINE_BYTES = 64 * 1024 * 1024  # one stream-json line carries a whole tool result; asyncio stops at 64 KiB
 MAX_PROCESSES_PER_ACCOUNT = 6
 EFFORTS = {"low", "medium", "high", "xhigh", "max"}
@@ -475,6 +477,7 @@ async def _spawn(account: Account, payload: dict[str, Any], settings: Settings, 
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+        creationflags=NO_WINDOW,
             cwd=workdir,
             env=env,
             limit=MAX_LINE_BYTES,

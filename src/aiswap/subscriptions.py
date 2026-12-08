@@ -50,7 +50,8 @@ def _cli_version(name: str) -> tuple[bool, str | None]:
         return False, None
     try:
         out = subprocess.run(  # noqa: S603 — fixed argument list, resolved executable
-            [path, "--version"], capture_output=True, text=True, timeout=8, check=False
+            [path, "--version"], capture_output=True, text=True, timeout=8, check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.TimeoutExpired):
         return True, None
