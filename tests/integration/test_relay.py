@@ -272,7 +272,7 @@ def test_a_spare_process_serves_the_next_new_conversation(gateway):
     _chat(client, "sonnet", [{"role": "system", "content": "s"}, {"role": "user", "content": "first chat"}])
     _wait_for(lambda: any(s.spare for s in relay.SESSIONS.values()))
     spare = next(s for s in relay.SESSIONS.values() if s.spare)
-    time.sleep(0.5)
+    time.sleep(1.5)  # longer than the threshold below: the spare spends part of it starting up
 
     _chat(client, "sonnet", [{"role": "system", "content": "s"}, {"role": "user", "content": "second chat"}])
 
