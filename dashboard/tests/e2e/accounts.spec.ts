@@ -23,6 +23,8 @@ test('add-account happy path posts and shows the new account', async ({ page }) 
   expect(created[0]).toEqual(
     expect.objectContaining({ provider: 'anthropic', label: 'anthropic-2', kind: 'api_key' }),
   )
+  // an account is routed only once verified, so adding one verifies it at once
+  expect(await page.evaluate(() => window.__verifyCalls)).toHaveLength(1)
 })
 
 test('a custom endpoint asks for its base URL and a second account of one provider can be added', async ({ page }) => {
@@ -197,4 +199,20 @@ test('an account that used up its limit says so, shows the wait and offers retry
   await expect(page.getByTestId('resting-acct-02')).toContainText('plan limit used up')
   await expect(page.getByTestId('retry-acct-02')).toBeVisible()
   await expect(page.getByTestId('retry-acct-01')).toHaveCount(0)
+})
+
+test('an account that cannot be checked is shown as unverified and not used', async ({ page }) => {
+  const errors: string[] = []
+  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
+  await page.goto('/')
+  await page.getByTestId('nav-accounts').click()
+  await page.getByTestId('add-account-btn').click()
+  await page.getByTestId('add-provider').selectOption('anthropic')
+  await page.getByTestId('add-label').fill('uncheckable')
+  await page.getByTestId('add-api-key').fill('sk-test-789')
+  await page.getByTestId('add-submit').click()
+
+  await expect(page.getByTestId('state-unverified')).toContainText('not used')
+  await page.screenshot({ path: 'test-results/unverified.png', fullPage: true })
+  expect(errors).toEqual([])
 })

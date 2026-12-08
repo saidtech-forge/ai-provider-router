@@ -31,6 +31,8 @@ export interface LoginStatus {
 
 export type AccountState =
   | 'active'
+  | 'unverified'
+  | 'unhealthy'
   | 'cooling'
   | 'disabled'
   | 'quota_exhausted'

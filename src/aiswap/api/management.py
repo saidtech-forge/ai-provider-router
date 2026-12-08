@@ -316,6 +316,17 @@ async def providers() -> list[dict[str, Any]]:
     return [*native, *presets, {"id": "custom", "base_url": None, "local": False}]
 
 
+def endpoint_for(provider: str, base_url: str | None) -> tuple[str, str | None]:
+    """The stored provider and base URL for what the owner typed: presets bring their own URL."""
+    from aiswap.discovery import KNOWN_BASE_URLS  # noqa: PLC0415
+
+    provider = {"google": "gemini"}.get(provider, provider)
+    url = base_url or KNOWN_BASE_URLS.get(provider)
+    if url and (provider in OPENAI_COMPATIBLE or KNOWN_BASE_URLS.get(provider)):
+        provider = "openai"
+    return provider, url.rstrip("/") if url else None
+
+
 @router.post("/accounts", status_code=201, response_model=None)
 async def add_account(request: Request, body: AccountIn) -> dict[str, Any] | JSONResponse:
     state = _state(request)
@@ -333,14 +344,12 @@ async def add_account(request: Request, body: AccountIn) -> dict[str, Any] | JSO
         api_key = body.api_key or ("local" if provider in LOCAL_PROVIDERS else None)  # local servers ignore the key
         if not api_key:
             return JSONResponse({"detail": "api_key required"}, status_code=422)
-        base_url = body.base_url_override or KNOWN_BASE_URLS.get(provider)
-        if provider in OPENAI_COMPATIBLE or KNOWN_BASE_URLS.get(provider):
-            if not base_url:
-                return JSONResponse({"detail": "base_url_override required for a custom endpoint"}, status_code=422)
-            provider = "openai"
+        provider, base_url = endpoint_for(provider, body.base_url_override)
+        if not base_url and (provider in OPENAI_COMPATIBLE or KNOWN_BASE_URLS.get(provider)):
+            return JSONResponse({"detail": "base_url_override required for a custom endpoint"}, status_code=422)
         account = Account(provider=provider, label=body.label, kind="api_key", state="unverified")
         if base_url:
-            account.base_url_override = base_url.rstrip("/")
+            account.base_url_override = base_url
         session.add(account)
         await session.flush()
         refs = secrets.refs_for(account.id, ["api_key"])
@@ -398,13 +407,16 @@ async def patch_account(request: Request, account_id: int, body: AccountPatch) -
             account.label = body.label
         if body.tos_ack is not None:
             account.tos_ack = body.tos_ack
+        recheck = False
         if body.enabled is not None:
             if body.enabled:
                 if account.kind == "oauth_subscription" and not account.tos_ack:
                     account.state = "unsupported"
                     account.disabled_reason = "terms acknowledgment required; login spike pending"
                 elif account.state in {"disabled", "cooling", "quota_exhausted", "unhealthy"}:
-                    account.state = "active"
+                    # a disabled account may never have been verified: it has to pass a check again
+                    recheck = account.state == "disabled"
+                    account.state = "unverified" if recheck else "active"
                     account.disabled_reason = None
                     await pool_router.clear_pool_state(session, account.id)
             else:
@@ -412,7 +424,11 @@ async def patch_account(request: Request, account_id: int, body: AccountPatch) -
                 account.disabled_reason = "disabled by owner"
         await audit(session, "dashboard", "accounts.edit", f"account:{account_id}", body.model_dump_json())
         await session.commit()
-        return _account_view(account)
+    if recheck:
+        await verify_account_now(state.session_factory, account_id)
+        async with state.session_factory() as session:
+            account = await session.get(Account, account_id)
+    return _account_view(account)
 
 
 @router.delete("/accounts/{account_id}", response_model=None)
@@ -467,25 +483,33 @@ async def _provider_check(account: Account) -> tuple[bool, str]:
     return response.status_code < 500 and not rejected, f"HTTP {response.status_code}"
 
 
-@router.post("/accounts/{account_id}/verify", response_model=None)
-async def verify_account(request: Request, account_id: int) -> dict[str, Any] | JSONResponse:
-    state = _state(request)
-    async with state.session_factory() as session:
+async def verify_account_now(session_factory: Any, account_id: int) -> tuple[bool, str] | None:
+    """Check an account against its provider and store the outcome: `active`, or `unhealthy` when the
+    provider rejected it. None when there is no such account. An account is routed only once it is verified."""
+    async with session_factory() as session:
         account = await session.get(Account, account_id)
     if account is None:
-        return JSONResponse({"detail": "not found"}, status_code=404)
+        return None
     try:
         ok, detail = await _provider_check(account)
     except Exception as exc:  # noqa: BLE001
         ok, detail = False, str(exc)
     if not ok and detail == PENDING_CHECK:
-        return {"ok": False, "detail": detail}
-    async with state.session_factory() as session:
+        return ok, detail  # nothing to check against: the account stays as it is
+    async with session_factory() as session:
         row = await session.get(Account, account_id)
         if row is not None:
             row.state = "active" if ok else "unhealthy"
             await session.commit()
-    return {"ok": ok, "detail": detail}
+    return ok, detail
+
+
+@router.post("/accounts/{account_id}/verify", response_model=None)
+async def verify_account(request: Request, account_id: int) -> dict[str, Any] | JSONResponse:
+    outcome = await verify_account_now(_state(request).session_factory, account_id)
+    if outcome is None:
+        return JSONResponse({"detail": "not found"}, status_code=404)
+    return {"ok": outcome[0], "detail": outcome[1]}
 
 
 class PoolSet(BaseModel):

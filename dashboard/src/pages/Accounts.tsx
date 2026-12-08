@@ -34,14 +34,18 @@ function AddAccountDialog({ onClose }: { onClose: () => void }) {
   const keyOptional = Boolean(preset?.local)
 
   const create = useMutation({
-    mutationFn: () =>
-      api.createAccount({
+    mutationFn: async () => {
+      const account = await api.createAccount({
         provider,
         label,
         kind: 'api_key',
         ...(apiKey ? { api_key: apiKey } : {}),
         ...(showUrl && urlValue ? { base_url_override: urlValue } : {}),
-      }),
+      })
+      // An account is routed only once it is verified: check the new one at once, as its provider allows.
+      await api.verifyAccount(account.id).catch(() => undefined)
+      return account
+    },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['accounts'] })
       void qc.invalidateQueries({ queryKey: ['status'] })

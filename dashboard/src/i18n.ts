@@ -30,6 +30,8 @@ export const en = {
   'common.proxy_down': 'proxy down',
 
   'state.active': 'active',
+  'state.unverified': 'unverified — not used',
+  'state.unhealthy': 'check failed',
   'state.cooling': 'cooling',
   'state.disabled': 'disabled',
   'state.quota_exhausted': 'quota exhausted',
@@ -214,7 +216,7 @@ export const en = {
   'pools.suggestions': 'other models these accounts list',
   'pools.suggested_add': 'pin order',
   'pools.auto_note':
-    'Requests are routed automatically to every account that lists the requested model, and swap automatically when one hits a limit. A pool pins a specific order for one model.',
+    'Requests are routed automatically to every verified account that lists the requested model, and swap automatically when one hits a limit. A pool pins a specific order for one model.',
   'pools.move_up': 'move up',
   'pools.move_down': 'move down',
   'pools.preferred_toggle': 'toggle preferred',
@@ -309,6 +311,8 @@ export const ar: Record<MsgKey, string> = {
   'common.proxy_down': 'الوكيل متوقف',
 
   'state.active': 'نشط',
+  'state.unverified': 'غير متحقق — غير مستخدم',
+  'state.unhealthy': 'فشل التحقق',
   'state.cooling': 'في فترة تهدئة',
   'state.disabled': 'معطّل',
   'state.quota_exhausted': 'استُنفدت الحصة',
@@ -493,7 +497,7 @@ export const ar: Record<MsgKey, string> = {
   'pools.suggestions': 'نماذج أخرى تدعمها هذه الحسابات',
   'pools.suggested_add': 'تثبيت الترتيب',
   'pools.auto_note':
-    'تُوجَّه الطلبات تلقائيًا إلى كل حساب يدعم النموذج المطلوب، ويحدث التبديل تلقائيًا عند بلوغ أحدها حدّه. المجموعة تثبّت ترتيبًا محددًا لنموذج واحد.',
+    'تُوجَّه الطلبات تلقائيًا إلى كل حساب متحقق منه يدعم النموذج المطلوب، ويحدث التبديل تلقائيًا عند بلوغ أحدها حدّه. المجموعة تثبّت ترتيبًا محددًا لنموذج واحد.',
   'pools.move_up': 'تحريك للأعلى',
   'pools.move_down': 'تحريك للأسفل',
   'pools.preferred_toggle': 'تبديل المفضّل',

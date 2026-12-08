@@ -149,6 +149,8 @@ async def test_ollama_models_get_capabilities_from_api_show_and_local_ones_are_f
         )
         assert created.status_code == 201, created.text  # no API key needed for a local server
         assert created.json()["provider"] == "openai"
+        verified = await client.post(f"/api/accounts/{created.json()['id']}/verify")  # as the dashboard does next
+        assert verified.json()["ok"] is True, verified.text
         await client.post("/api/catalog/refresh")
 
         rows = {r["model_id"]: r for r in (await client.get("/api/catalog")).json()}

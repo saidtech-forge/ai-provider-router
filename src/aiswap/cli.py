@@ -83,15 +83,19 @@ def init() -> None:
             provider = Prompt.ask("Provider (openai/anthropic/gemini/openrouter/...)", default="openai")
             api_key = Prompt.ask("API key", password=True)
             base_url = Prompt.ask("Base URL override (empty for provider default)", default="")
-            account = Account(provider=provider, label=label, kind="api_key", state="unverified")
-            if base_url:
-                account.base_url_override = base_url
+            from aiswap.api.management import endpoint_for  # noqa: PLC0415
+
+            stored_provider, url = endpoint_for(provider, base_url or None)
+            account = Account(provider=stored_provider, label=label, kind="api_key", state="unverified")
+            if url:
+                account.base_url_override = url
             session.add(account)
             await session.flush()
             account.secret_refs = secrets.refs_for(account.id, ["api_key"])
             secrets.set_secret(account.id, "api_key", api_key)
             session.add(account)
             await session.commit()
+        await _report_verification(sm, account.id)
 
         # PC scan: import everything else found, zero effort (owner requirement)
         from aiswap.discovery import import_new  # noqa: PLC0415
@@ -109,7 +113,7 @@ def init() -> None:
                 async with sm2() as session:
                     imported = await import_new(session, result)
                     await session.commit()
-                console.print(f"[green]imported {len(imported)} account(s)[/green]")
+                console.print(f"[green]imported {len(imported)} account(s); verify each one before it is used[/green]")
         elif result.notes:
             for note in result.notes:
                 console.print(f"[yellow]{note}[/yellow]")
@@ -182,7 +186,9 @@ def scan(dry_run: bool = typer.Option(False, "--dry-run", help="list found crede
         async with sm() as session:
             imported = await import_new(session, result)
             await session.commit()
-        console.print(f"[green]imported {len(imported)} as 'unverified' — verify + add to pools when ready[/green]")
+        console.print(
+            f"[green]imported {len(imported)} as 'unverified' — `aiswap accounts verify <id>` to use one[/green]"
+        )
 
     asyncio.run(_scan())
 
@@ -205,9 +211,12 @@ def accounts_add(
             if exists is not None:
                 console.print(f"[red]label '{label}' already exists[/red]")
                 return 1
-            account = Account(provider=provider, label=label, kind="api_key", state="unverified")
-            if base_url:
-                account.base_url_override = base_url
+            from aiswap.api.management import endpoint_for  # noqa: PLC0415
+
+            stored_provider, url = endpoint_for(provider, base_url or None)
+            account = Account(provider=stored_provider, label=label, kind="api_key", state="unverified")
+            if url:
+                account.base_url_override = url
             session.add(account)
             await session.flush()
             account.secret_refs = secrets.refs_for(account.id, ["api_key"])
@@ -215,9 +224,43 @@ def accounts_add(
             session.add(account)
             await session.commit()
             console.print(f"[green]added account #{account.id} '{label}'[/green]")
+            await _report_verification(sm, account.id)
             return 0
 
     raise typer.Exit(asyncio.run(_add()))
+
+
+async def _report_verification(session_factory: Any, account_id: int) -> None:
+    """A new account is routed only once it is verified: check it now and say what happened."""
+    from aiswap.api.management import PENDING_CHECK, verify_account_now  # noqa: PLC0415
+
+    outcome = await verify_account_now(session_factory, account_id)
+    if outcome is None:
+        return
+    ok, detail = outcome
+    again = f"`aiswap accounts verify {account_id}`"
+    if ok:
+        console.print(f"[green]verified ({detail}): the account takes part in routing[/green]")
+    elif detail == PENDING_CHECK:
+        console.print(f"[yellow]{detail}: it stays unused. Remove it and add it again with --base-url[/yellow]")
+    else:
+        console.print(f"[yellow]check failed ({detail}): marked unhealthy. Fix it, then run {again}[/yellow]")
+
+
+@accounts_app.command("verify")
+def accounts_verify(account_id: int = typer.Argument(...)) -> None:
+    """Check an account against its provider; an account is routed only once it is verified."""
+
+    async def _verify() -> int:
+        sm = _sessionmaker()
+        async with sm() as session:
+            if await session.get(Account, account_id) is None:
+                console.print(f"[red]no account #{account_id}[/red]")
+                return 1
+        await _report_verification(sm, account_id)
+        return 0
+
+    raise typer.Exit(asyncio.run(_verify()))
 
 
 @accounts_app.command("list")
@@ -270,14 +313,18 @@ def accounts_enable(account_id: int, disable: bool = typer.Option(False, "--disa
             if account is None:
                 console.print("[red]not found[/red]")
                 return
+            recheck = not disable and account.state in {"disabled", "unverified"}
             if disable:
                 account.state = "disabled"
                 account.disabled_reason = "disabled by owner"
             else:
-                account.state = "active"
+                account.state = "unverified" if recheck else "active"
                 account.disabled_reason = None
             await session.commit()
             console.print(f"[green]{account.label} → {account.state}[/green]")
+
+        if recheck:
+            await _report_verification(sm, account_id)
 
     asyncio.run(_toggle())
 

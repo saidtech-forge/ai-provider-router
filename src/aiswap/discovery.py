@@ -1,8 +1,8 @@
 """PC credential discovery (owner request: first run / every run scans the PC).
 
 Read-only scan of well-known locations + environment variables. Imports go through the
-same keyring storage as manual accounts; imported accounts start `unverified` and are NOT
-in any pool, so they never affect routing until the owner maps them.
+same keyring storage as manual accounts; imported accounts start `unverified`, are in no pool and are
+not used for routing until the owner verifies them on the dashboard.
 
 Sources:
 - environment variables (OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, ...)

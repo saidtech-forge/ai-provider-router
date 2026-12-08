@@ -110,7 +110,7 @@ export const handlers = [
       provider: body.provider,
       label: body.label,
       kind: body.kind as Account['kind'],
-      state: 'active',
+      state: body.label === 'uncheckable' ? 'unverified' : 'active',
       disabled_reason: null,
       tos_ack: false,
       quotas: [],
@@ -154,6 +154,8 @@ export const handlers = [
   http.post('*/api/accounts/:id/verify', ({ params }) => {
     const id = params.id as string
     ;(window.__verifyCalls ??= []).push(id)
+    if (accounts.find((a) => a.id === id)?.state === 'unverified')
+      return ok({ ok: false, detail: 'provider-native check pending for this provider' })
     if (id === 'acct-03') return ok({ ok: false, detail: '401 unauthorized — invalid api key' })
     return ok({ ok: true, detail: 'reachable, 190 ms' })
   }),

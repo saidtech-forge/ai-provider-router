@@ -12,6 +12,8 @@ export const labelCls = 'mb-1 block text-muted'
 
 const stateStyles: Record<AccountState, string> = {
   active: 'border-green/40 text-green',
+  unverified: 'border-amber/40 text-amber',
+  unhealthy: 'border-red/50 text-red',
   cooling: 'border-amber/40 text-amber',
   disabled: 'border-edge text-muted',
   quota_exhausted: 'border-red/50 text-red',

@@ -390,8 +390,11 @@ async def routable_models(session: AsyncSession) -> list[tuple[str, str]]:
     """(model id, display name) a caller can request: pinned pool names plus every listed model."""
     names = {group: "" for group in (await session.execute(select(PoolEntry.group_name).distinct())).scalars().all()}
     rows = (await session.execute(select(CatalogEntry).where(CatalogEntry.status != "retired"))).scalars().all()
+    accounts = (await session.execute(select(Account))).scalars().all()
+    unverified = {catalog_key(a) for a in accounts if a.state == "unverified"}
+    unverified -= {catalog_key(a) for a in accounts if a.state != "unverified"}
     for entry in rows:
-        if not names.get(entry.model_id):
+        if entry.provider not in unverified and not names.get(entry.model_id):
             names[entry.model_id] = entry.display_name
     return sorted(names.items())
 

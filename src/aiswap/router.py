@@ -14,8 +14,9 @@ from aiswap.config import Settings
 from aiswap.models import Account, AccountQuota, CatalogEntry, Cooldown, PoolEntry
 from aiswap.notifier import cap_notification, notify, swap_notification
 
-ELIGIBLE_STATES = {"active", "unverified", "unhealthy", "cooling"}
-SKIP_STATES = {"disabled", "quota_exhausted", "token_expired", "unsupported"}
+# An account that was never verified is not routed until it is: a key found on the PC or typed in may be
+# anything, and trying it costs a failed attempt on every chain that reaches it.
+SKIP_STATES = {"unverified", "disabled", "quota_exhausted", "token_expired", "unsupported"}
 
 
 class NoPoolError(Exception):
@@ -135,7 +136,7 @@ async def cool_account(
             header_source=source,
         )
     )
-    if account.state in {"active", "unverified", "unhealthy"}:
+    if account.state in {"active", "unhealthy"}:
         account.state = "cooling"
     await session.flush()
     return duration

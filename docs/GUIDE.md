@@ -42,7 +42,9 @@ aiswap accounts list
 ```
 
 - Keys go straight into **Windows Credential Manager** — never into a file.
-- `aiswap accounts verify <id>` runs a cheap test call; enable/disable any account instantly.
+- `aiswap accounts verify <id>` runs a cheap test call; enable/disable any account instantly. A new
+  account is checked as it is added and is not routed while `unverified`. A provider the gateway
+  cannot check stays unused: remove it and add it again with `--base-url`.
 - **Several accounts of the same provider** work: add as many keys as you like (two Claude keys,
   several OpenAI-compatible endpoints). Each has its own model list, so a model is routed to the
   accounts that list it, and a limit on one key moves the request to the next.
@@ -109,7 +111,7 @@ aiswap accounts list
 ## 4. Models — automatic routing
 
 You never define routes. A tool just asks for a model by name; the gateway sends the request
-to **every account whose catalogue lists that model**, cheapest to use first:
+to **every verified account whose catalogue lists that model**, cheapest to use first:
 
 1. **Free and flat-rate accounts**: plan logins (Claude Max) and servers on this PC (Ollama,
    LM Studio).
@@ -185,8 +187,9 @@ opencode provider keys with the right base URLs), **Codex** `auth.json` (API key
 **Claude** credentials (subscription logins are reported, not imported — see below).
 
 - Found keys are imported as `unverified` accounts (keyring-protected) and shown on the
-  dashboard Accounts page. **They are used for routing as soon as they list a requested model**
-  — disable any account you do not want used.
+  dashboard Accounts page. **An unverified account is never used for routing.** Verify it there
+  (Accounts → verify) and it takes part in routing as soon as it lists a requested model; disable
+  any account you do not want used.
 - The dashboard **Accounts → "scan PC"** button runs the same scan.
 - Subscription logins found on disk (ChatGPT/Codex, Claude Pro/Max) are never imported; the
   Subscriptions panel reports them and says what can be done (see section 3).
@@ -272,7 +275,7 @@ zero commands** — swaps happen and are announced; you watch the dashboard when
 
 A refresh at startup and a daily job pull each account's model list into your local catalog
 (Anthropic, OpenAI and OpenAI-compatible endpoints such as Z.AI or OpenRouter). Models are
-routable the moment an account lists them; a model stays flagged **new** until you pin it.
+routable the moment a verified account lists them; a model stays flagged **new** until you pin it.
 `aiswap refresh` forces a refresh now.
 
 The **Models** page sorts by name, accounts, price in, price out and context (click a column),

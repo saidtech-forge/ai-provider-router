@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
 from sqlalchemy import select
 from tests.conftest import seed_account
 from tests.mock_provider import MockProvider
+from typer.testing import CliRunner
 
-from aiswap.models import Cooldown, Notification, UsageEvent
+from aiswap import cli
+from aiswap import db as aiswap_db
+from aiswap.api.management import endpoint_for
+from aiswap.models import Account, Cooldown, Notification, UsageEvent
 
 
 async def _chat(client: Any, model: str) -> Any:
@@ -40,6 +45,22 @@ async def test_a_model_is_routed_without_any_pool(app_client, session, mock_serv
         assert (await client.get("/api/pools")).json() == []
     finally:
         other.stop()
+
+
+async def test_an_account_that_was_never_verified_is_not_tried(app_client, session, mock_server):
+    client, sm = app_client
+    fresh = await seed_account(session, mock_server, "acc-fresh", "key-ok", 1, group=None, state="unverified")
+    await seed_account(session, mock_server, "acc-good", "key-ok", 1, group=None)
+    await session.commit()
+    await client.post("/api/catalog/refresh")
+
+    assert (await _chat(client, "mock-ok")).status_code == 200
+    assert await _chains(session) == [["acc-good"]]  # the unverified account was not in the chain at all
+
+    assert (await client.post(f"/api/accounts/{fresh.id}/verify")).json()["ok"] is True
+
+    assert (await _chat(client, "mock-ok")).status_code == 200
+    assert (await _chains(session))[1] == ["acc-fresh"]  # verified: it takes its turn, and goes first
 
 
 async def test_automatic_swap_when_the_first_account_hits_its_limit(app_client, session, mock_server):
@@ -203,3 +224,63 @@ async def test_a_server_on_this_pc_counts_as_free(app_client, session, mock_serv
     order = [e.account_id for e in await router.auto_pool(session, "mock-ok")]
 
     assert order[0] == local.id and paid.id in order
+
+def test_the_cli_verify_command_activates_an_account_and_leaves_an_uncheckable_one(tmp_path, monkeypatch, mock_server):
+    engine = aiswap_db.create_db(tmp_path / "cli.db")
+    sm = aiswap_db.make_sessionmaker(engine)
+
+    async def seed() -> tuple[int, int]:
+        await aiswap_db.init_db(engine)
+        async with sm() as session:
+            good = await seed_account(session, mock_server, "acc", "key-ok", 1, group=None, state="unverified")
+            unknown = Account(provider="nobody", label="unknown", kind="api_key", state="unverified")
+            session.add(unknown)
+            await session.commit()
+        await engine.dispose()
+        return good.id, unknown.id
+
+    async def states() -> list[str]:
+        async with sm() as session:
+            rows = (await session.execute(select(Account).order_by(Account.id))).scalars().all()
+        await engine.dispose()
+        return [row.state for row in rows]
+
+    good_id, unknown_id = asyncio.run(seed())
+    monkeypatch.setattr(cli, "_sessionmaker", lambda: sm)
+    runner = CliRunner()
+
+    for account_id in (good_id, unknown_id):
+        assert runner.invoke(cli.app, ["accounts", "verify", str(account_id)]).exit_code == 0
+    assert runner.invoke(cli.app, ["accounts", "verify", "999"]).exit_code == 1
+    assert asyncio.run(states()) == ["active", "unverified"]
+
+
+async def test_disable_then_enable_does_not_skip_verification(app_client, session, mock_server):
+    client, _sm = app_client
+    account = await seed_account(session, mock_server, "acc", "key-ok", 1, group=None, state="unverified")
+    account.provider, account.base_url_override = "nobody", None  # nothing to check it against
+    await session.commit()
+
+    await client.patch(f"/api/accounts/{account.id}", json={"enabled": False})
+    enabled = await client.patch(f"/api/accounts/{account.id}", json={"enabled": True})
+
+    assert enabled.json()["state"] == "unverified"
+
+
+async def test_models_of_an_unverified_account_are_not_advertised(app_client, session, mock_server):
+    client, _sm = app_client
+    account = await seed_account(session, mock_server, "acc", "key-ok", 1, group=None, state="unverified")
+    await session.commit()
+    await client.post("/api/catalog/refresh")
+    assert (await client.get("/v1/models")).json()["data"] == []
+
+    await client.post(f"/api/accounts/{account.id}/verify")
+
+    assert "mock-ok" in [m["id"] for m in (await client.get("/v1/models")).json()["data"]]
+
+
+def test_a_preset_provider_typed_without_a_url_gets_one():
+    provider, url = endpoint_for("openrouter", None)
+    assert provider == "openai" and url
+    assert endpoint_for("anthropic", None) == ("anthropic", None)
+    assert endpoint_for("google", None) == ("gemini", None)
