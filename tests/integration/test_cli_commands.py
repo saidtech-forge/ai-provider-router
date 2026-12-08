@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 
 from aiswap import cli, secrets
 from aiswap import db as aiswap_db
-from aiswap.models import Account, CatalogEntry
+from aiswap.models import Account, AccountQuota, CatalogEntry, PoolEntry
 
 
 class Gateway:
@@ -110,3 +110,32 @@ def test_enable_needs_the_terms_acknowledged_for_a_subscription(gw):
     gw.invoke("accounts", "enable", str(gw.rows(Account)[0].id), code=2)
 
     assert [a.state for a in gw.rows(Account)] == ["unsupported"]
+
+
+def test_export_then_import_on_a_new_machine_restores_accounts_pools_and_caps(gw, mock_server, tmp_path, monkeypatch):
+    account_id = gw.seed(mock_server, "acc", group="my-model")
+    gw.add(AccountQuota(account_id=account_id, kind="daily_requests", limit_value=5, on_breach="demote"))
+    file = tmp_path / "backup.json"
+    gw.invoke("export", str(file))
+    assert "key-ok" not in file.read_text(encoding="utf-8")
+
+    other = Gateway(tmp_path / "other.db")
+    monkeypatch.setattr(cli, "_sessionmaker", lambda: other.sm)
+    monkeypatch.setattr(aiswap_db, "get_engine", lambda: other.engine)
+    assert "--new-key" in other.invoke("import", str(file))
+    assert "left as they were: acc" in other.invoke("import", str(file))  # importing twice changes nothing
+
+    assert [(a.label, a.state) for a in other.rows(Account)] == [("acc", "unverified")]
+    assert [(p.group_name, p.position) for p in other.rows(PoolEntry)] == [("my-model", 1)]
+    assert [(c.kind, c.limit_value) for c in other.rows(AccountQuota)] == [("daily_requests", 5)]
+
+
+@pytest.mark.parametrize("content", ["not json", "[]", '{"accounts": [{"label": "x"}]}'])
+def test_import_refuses_a_file_that_is_not_an_export(gw, tmp_path, monkeypatch, content):
+    monkeypatch.setattr(aiswap_db, "get_engine", lambda: gw.engine)
+    file = tmp_path / "bad.json"
+    file.write_text(content, encoding="utf-8")
+
+    gw.invoke("import", str(file), code=1)
+
+    assert gw.rows(Account) == []

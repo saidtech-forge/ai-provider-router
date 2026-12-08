@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, field_validator
 from sqlalchemy import func, select
 
-from aiswap import catalog, chatgpt, ledger, secrets
+from aiswap import backup, catalog, chatgpt, ledger, secrets
 from aiswap import cooldown as cooldown_mod
 from aiswap import engine as engine_mod
 from aiswap import router as pool_router
@@ -991,84 +991,17 @@ async def clients() -> dict[str, Any]:
 
 @router.post("/export")
 async def export_data(request: Request) -> dict[str, Any]:
-    state = _state(request)
-    async with state.session_factory() as session:
-        accounts = (await session.execute(select(Account))).scalars().all()
-        pools = (await session.execute(select(PoolEntry))).scalars().all()
-        caps = (await session.execute(select(AccountQuota))).scalars().all()
-        data = {
-            "accounts": [
-                {
-                    "provider": a.provider,
-                    "label": a.label,
-                    "kind": a.kind,
-                    "state": a.state,
-                    "secret_refs": {},
-                    "base_url_override": a.base_url_override,
-                    "tos_ack": a.tos_ack,
-                }
-                for a in accounts
-            ],
-            "pools": [
-                {
-                    "group_name": p.group_name,
-                    "position": p.position,
-                    "account_label": next(a.label for a in accounts if a.id == p.account_id),
-                    "preferred": p.preferred,
-                }
-                for p in pools
-            ],
-            "caps": [
-                {
-                    "account_label": next(a.label for a in accounts if a.id == c.account_id),
-                    "kind": c.kind,
-                    "limit_value": c.limit_value,
-                    "on_breach": c.on_breach,
-                }
-                for c in caps
-            ],
-            "note": "secrets excluded by design",
-        }
-    return data
+    async with _state(request).session_factory() as session:
+        return await backup.export_config(session)
 
 
-@router.post("/import")
-async def import_data(request: Request, body: dict[str, Any]) -> dict[str, Any]:
-    state = _state(request)
-    async with state.session_factory() as session:
-        label_to_id: dict[str, int] = {}
-        for item in body.get("accounts", []):
-            account = Account(
-                provider=item["provider"],
-                label=item["label"],
-                kind=item["kind"],
-                state="unverified",
-                secret_refs="{}",  # noqa: S106 — empty ref map, not a secret
-                base_url_override=item.get("base_url_override"),
-            )
-            session.add(account)
-            await session.flush()
-            label_to_id[item["label"]] = account.id
-        label_to_id_by_old: dict[str, int] = {}
-        for item in body.get("accounts", []):
-            label_to_id_by_old.setdefault(item["label"], label_to_id[item["label"]])
-        for item in body.get("pools", []):
-            session.add(
-                PoolEntry(
-                    group_name=item["group_name"],
-                    position=item["position"],
-                    account_id=label_to_id.get(item.get("account_label"), 0),
-                    preferred=item.get("preferred", False),
-                )
-            )
-        for item in body.get("caps", []):
-            session.add(
-                AccountQuota(
-                    account_id=label_to_id.get(item.get("account_label"), 0),
-                    kind=item["kind"],
-                    limit_value=item["limit_value"],
-                    on_breach=item["on_breach"],
-                )
-            )
+@router.post("/import", response_model=None)
+async def import_data(request: Request, body: dict[str, Any]) -> dict[str, Any] | JSONResponse:
+    async with _state(request).session_factory() as session:
+        try:
+            await backup.import_config(session, body)
+        except ValueError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=422)
+        await audit(session, "dashboard", "config.import", "config")
         await session.commit()
     return {"imported": True}

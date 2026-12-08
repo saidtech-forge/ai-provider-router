@@ -14,8 +14,8 @@ from rich.console import Console
 from rich.prompt import Prompt
 from sqlalchemy import delete, select
 
+from aiswap import backup, secrets
 from aiswap import db as aiswap_db
-from aiswap import secrets
 from aiswap.audit import audit
 from aiswap.catalog import rename_account
 from aiswap.config import Settings, set_setting
@@ -927,39 +927,41 @@ def export(path: Path = typer.Argument(None)) -> None:  # noqa: B008
     """Export all non-secret config as JSON."""
     target = path or Path("aiswap-export.json")
 
-    async def _export() -> dict:
-        sm = _sessionmaker()
-        async with sm() as session:
-            accounts = (await session.execute(select(Account))).scalars().all()
-            pools = (await session.execute(select(PoolEntry))).scalars().all()
-            by_id = {a.id: a.label for a in accounts}
-            return {
-                "accounts": [
-                    {
-                        "provider": a.provider,
-                        "label": a.label,
-                        "kind": a.kind,
-                        "state": a.state,
-                        "base_url_override": a.base_url_override,
-                        "tos_ack": a.tos_ack,
-                    }
-                    for a in accounts
-                ],
-                "pools": [
-                    {
-                        "group_name": p.group_name,
-                        "position": p.position,
-                        "account_label": by_id.get(p.account_id),
-                        "preferred": p.preferred,
-                    }
-                    for p in pools
-                ],
-                "note": "secrets excluded by design",
-            }
+    async def _export() -> dict[str, Any]:
+        async with _sessionmaker()() as session:
+            return await backup.export_config(session)
 
-    data = asyncio.run(_export())
-    target.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    target.write_text(json.dumps(asyncio.run(_export()), indent=2), encoding="utf-8")
     console.print(f"[green]exported to {target}[/green]")
+
+
+@app.command("import")
+def import_(path: Path) -> None:
+    """Restore accounts, pools and caps from an export. Secrets are not in it: enter each key again."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        errors.print(f"cannot read {path}: {exc}", markup=False)
+        raise typer.Exit(1) from None
+
+    async def _import() -> backup.Restored:
+        await aiswap_db.init_db(aiswap_db.get_engine())  # a restore may be the first command on a new PC
+        async with _sessionmaker()() as session:
+            result = await backup.import_config(session, data)
+            await audit(session, "cli", "config.import", "config")
+            await session.commit()
+            return result
+
+    try:
+        result = asyncio.run(_import())
+    except ValueError as exc:
+        errors.print(str(exc), markup=False)
+        raise typer.Exit(1) from None
+    for account_id, label, kind in result.added:
+        todo = f"accounts edit {account_id} --new-key" if kind == "api_key" else f"accounts verify {account_id}"
+        console.print(f"added #{account_id} {label}: run `aiswap {todo}`", markup=False)
+    if result.kept:
+        console.print(f"left as they were: {', '.join(result.kept)}", markup=False)
 
 
 def main() -> None:
