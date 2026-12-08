@@ -25,9 +25,9 @@ CHUNK_SIZE = 1000
 def _backend_from_env() -> None:
     """CI-only fallback: AISWAP_KEYRING_BACKEND=alt picks the keyrings.alt store."""
     if os.environ.get("AISWAP_KEYRING_BACKEND") == "alt":
-        from keyrings.alt import InsecureDictionary  # noqa: PLC0415
+        from keyrings.alt.file import PlaintextKeyring  # noqa: PLC0415 - dev dependency only
 
-        keyring.set_keyring(InsecureDictionary())  # type: ignore[arg-type]
+        keyring.set_keyring(PlaintextKeyring())
 
 
 _backend_from_env()

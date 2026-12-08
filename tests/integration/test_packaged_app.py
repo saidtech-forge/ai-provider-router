@@ -103,6 +103,7 @@ def test_without_a_console_output_goes_to_a_log_file(tmp_path, monkeypatch):
     assert "started" in (tmp_path / "gateway.log").read_text(encoding="utf-8")
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows tray")
 def test_a_second_tray_opens_the_dashboard_instead_of_a_dead_gateway(database, monkeypatch):
     opened: list[str] = []
     monkeypatch.setattr("webbrowser.open", opened.append)
@@ -139,6 +140,7 @@ def test_the_running_exe_is_visible_to_the_installer(monkeypatch):
     assert ctypes.windll.kernel32.OpenMutexW(synchronize, False, "aiswap-test-app")
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows tray")
 def test_the_tray_shows_an_icon_and_runs_the_same_gateway_as_serve(database, monkeypatch):
     import pystray
     import uvicorn
@@ -159,3 +161,13 @@ def test_the_tray_shows_an_icon_and_runs_the_same_gateway_as_serve(database, mon
 
     assert built["scan_on_start"] and built["enable_jobs"]
     assert built["image"] is not None
+
+
+def test_the_ci_keyring_fallback_loads():
+    env = {**os.environ, "AISWAP_KEYRING_BACKEND": "alt"}
+    code = "import aiswap.secrets, keyring; print(type(keyring.get_keyring()).__name__)"
+    result = subprocess.run(  # noqa: S603 - this interpreter, fixed arguments
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=180, check=False
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.strip() == "PlaintextKeyring"

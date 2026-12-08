@@ -12,7 +12,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+      - run: uv sync --locked
       - run: uv build
+      - name: Build the exe
+        run: uv run pyinstaller packaging/aiswap.spec --noconfirm --distpath build/exe
+      - name: Test the exe against a mock provider
+        run: uv run python packaging/smoke.py build/exe/aiswap
+        env:
+          PYTHONIOENCODING: utf-8
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $version = uv run python -c "import aiswap; print(aiswap.__version__)"
+          if ("v$version" -ne "${{ github.ref_name }}") { throw "tag ${{ github.ref_name }} does not match version $version" }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" "/DAppFiles=..\build\exe\aiswap" packaging\aiswap.iss
       - uses: actions/upload-artifact@v4
         with:
           name: aiswap-dist
