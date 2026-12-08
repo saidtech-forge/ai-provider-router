@@ -7,6 +7,7 @@ gateway's caller answers. Every turn is logged to $FAKE_CLAUDE_LOG with this pro
 
 Behaviour by --model:
 - relay-two      two tool calls in one turn (fetched one after the other), then a final answer
+- relay-early    like relay-two, but the first tool is called while the second is still streaming
 - fake-limit     error result naming a usage limit;  fake-silent: exits with the limit on stderr
 - fake-weekly    429 result with a stated reset;     fake-think: thinking (with signature) before the answer
 - fake-websearch Claude's own WebSearch first (must not end the turn), then the answer
@@ -17,6 +18,7 @@ Behaviour by --model:
 import json
 import os
 import sys
+import threading
 import time
 import urllib.request
 
@@ -213,12 +215,17 @@ for line in sys.stdin:
 
     name = tools[0]["name"]
     calls = [("toolu_a", {"city": "Cairo"})]
-    if model == "relay-two":
+    if model in ("relay-two", "relay-early"):
         calls.append(("toolu_b", {"city": "Riyadh"}))
     calls = [(f"{call_id}{turn}", args) for call_id, args in calls]
     stream({"type": "message_start", "message": {"usage": {"input_tokens": 12, "output_tokens": 0}}})
     stream({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
     stream({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Let me check. "}})
+    early, caller = [], None
+
+    def call_tool(args, tool=name):
+        return rpc("tools/call", {"name": tool, "arguments": args})["result"]["content"][0]["text"]
+
     for index, (call_id, args) in enumerate(calls, start=1):
         block = {"type": "tool_use", "id": call_id, "name": "mcp__aiswap__" + name, "input": {}}
         stream({"type": "content_block_start", "index": index, "content_block": block})
@@ -231,9 +238,14 @@ for line in sys.stdin:
                     "delta": {"type": "input_json_delta", "partial_json": piece},
                 }
             )
+        stream({"type": "content_block_stop", "index": index})
+        if model == "relay-early" and index == 1:
+            caller = threading.Thread(target=lambda first=args, done=early: done.append(call_tool(first)))
+            caller.start()
+            time.sleep(0.5)
     stream({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 9}})
     stream({"type": "message_stop"})
-    outputs = [
-        rpc("tools/call", {"name": name, "arguments": args})["result"]["content"][0]["text"] for _, args in calls
-    ]
+    if caller:
+        caller.join()
+    outputs = early + [call_tool(args) for _, args in calls[len(early) :]]
     text_turn("OK. Done: " + " | ".join(outputs), {"input_tokens": 42, "output_tokens": 13})

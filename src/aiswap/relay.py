@@ -45,6 +45,7 @@ WEB_TOOLS = ("WebSearch", "WebFetch")
 IDLE_S = 900  # a session waits this long for the caller's next message or tool results
 TOOL_TIMEOUT_MS = IDLE_S * 1000
 MAX_TURNS = "100"
+MAX_LINE_BYTES = 64 * 1024 * 1024  # one stream-json line carries a whole tool result; asyncio stops at 64 KiB
 MAX_PROCESSES_PER_ACCOUNT = 6
 EFFORTS = {"low", "medium", "high", "xhigh", "max"}
 EFFORT_ALIASES = {"minimal": "low", "none": None}
@@ -359,10 +360,18 @@ async def mcp_call(secret: str, name: str, arguments: dict[str, Any]) -> str:
     if session is None or session.finished:
         raise ConnectionError("unknown relay session")
     key = _canon(arguments)
-    free = [c for c in session.calls if c.name == name and c.call_id not in session.waiting]
-    match = next((c for c in free if _canon(c.arguments) == key), None) or (free[0] if free else None)
-    if match is None:
-        raise ConnectionError(f"no pending call for tool {name}")
+    while not session.finished:
+        free = [c for c in session.calls if c.name == name and c.call_id not in session.waiting]
+        match = next((c for c in free if _canon(c.arguments) == key), None) or (free[0] if free else None)
+        if match is not None:
+            break
+        # The CLI runs a tool as soon as its block is complete, while Claude may still be writing the next one;
+        # the calls are registered when the message ends, so wait as long as the turn is running.
+        if not session.lock.locked():
+            raise ConnectionError(f"no pending call for tool {name}")
+        await asyncio.sleep(0.05)
+    else:
+        raise ConnectionError("relay session closed")
     if match.call_id in session.results:
         text = session.results.pop(match.call_id)
         _consume(session, match.call_id)
@@ -468,6 +477,7 @@ async def _spawn(account: Account, payload: dict[str, Any], settings: Settings, 
             stderr=asyncio.subprocess.PIPE,
             cwd=workdir,
             env=env,
+            limit=MAX_LINE_BYTES,
         )
     except OSError as exc:
         _close(session)

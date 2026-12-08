@@ -34,7 +34,7 @@ TOOLS = [
         },
     }
 ]
-MODELS = ("relay-one", "relay-two", "sonnet", "fake-think", "fake-websearch", "fake-learn")
+MODELS = ("relay-one", "relay-two", "relay-early", "sonnet", "fake-think", "fake-websearch", "fake-learn")
 
 
 def _free_port() -> int:
@@ -157,11 +157,12 @@ def test_a_tool_call_goes_back_to_the_caller_and_its_result_comes_back_to_claude
     assert [e["account_label"] for e in events] == ["claude-max", "claude-max"]
 
 
-def test_two_tool_calls_in_one_turn_get_their_own_results(gateway):
+@pytest.mark.parametrize("model", ["relay-two", "relay-early"])
+def test_two_tool_calls_in_one_turn_get_their_own_results(gateway, model):
     client, _log, _state, _path = gateway
     messages: list[dict[str, Any]] = [{"role": "user", "content": "Weather in Cairo and Riyadh?"}]
 
-    first = _chat(client, "relay-two", messages, tools=TOOLS, stream=True)
+    first = _chat(client, model, messages, tools=TOOLS, stream=True)
     chunks = [json.loads(line[6:]) for line in first.text.splitlines() if line.startswith("data: {")]
     deltas = [c["choices"][0]["delta"] for c in chunks if c.get("choices")]
     calls = [tc for d in deltas for tc in d.get("tool_calls", [])]
@@ -173,7 +174,7 @@ def test_two_tool_calls_in_one_turn_get_their_own_results(gateway):
         {"role": "tool", "tool_call_id": "toolu_b1", "content": "Hot, 40 C"},  # answered out of order
         {"role": "tool", "tool_call_id": "toolu_a1", "content": "Sunny, 31 C"},
     ]
-    second = _chat(client, "relay-two", messages, tools=TOOLS).json()
+    second = _chat(client, model, messages, tools=TOOLS).json()
 
     assert second["choices"][0]["message"]["content"] == "OK. Done: Sunny, 31 C | Hot, 40 C"
 
@@ -426,3 +427,20 @@ def test_helpers():
     assert (
         relay.effort({"reasoning_effort": "minimal"}) == "low" and relay.effort({"reasoning_effort": "bogus"}) is None
     )
+
+
+def test_a_large_tool_result_does_not_end_the_session(gateway):
+    client, _log, _state, _path = gateway
+    messages: list[dict[str, Any]] = [{"role": "user", "content": "Weather in Cairo?"}]
+    call = _chat(client, "relay-one", messages, tools=TOOLS).json()["choices"][0]["message"]["tool_calls"][0]
+    big = "x" * 200_000  # the CLI echoes a tool result back on one line
+
+    messages += [
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": call["id"], "content": big},
+    ]
+    second = _chat(client, "relay-one", messages, tools=TOOLS)
+
+    assert second.status_code == 200, second.text
+    assert second.json()["choices"][0]["message"]["content"] == f"OK. Done: {big}"
+

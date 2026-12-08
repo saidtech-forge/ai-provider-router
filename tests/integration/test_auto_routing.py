@@ -325,3 +325,16 @@ async def test_enabling_after_the_terms_are_acknowledged_checks_the_account(app_
 
     assert enabled.json()["state"] == "active"
 
+
+async def test_a_failed_stream_says_why(app_client, session, mock_server):
+    client, _sm = app_client
+    await seed_account(session, mock_server, "acc-limited", "key-ratelimit", 1)
+    await session.commit()
+
+    response = await client.post(
+        "/v1/chat/completions",
+        json={"model": "mock-ok", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    assert "acc-limited: " in response.text and "no eligible account" not in response.text
+

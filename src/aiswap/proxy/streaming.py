@@ -513,7 +513,7 @@ class ChainRunner:
             # exhausted before first byte: protocol-correct terminal error stream
             await self._notify_exhausted(session, model, chain_labels, reasons)
             await session.commit()
-            for line in adapter.terminal_error_events("no eligible account"):
+            for line in adapter.terminal_error_events("; ".join(reasons) or "no eligible account"):
                 yield line
         finally:
             if handle is not None:
