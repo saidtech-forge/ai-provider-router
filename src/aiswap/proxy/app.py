@@ -41,47 +41,52 @@ def _spa_response(state: AppState, asset_path: str | None) -> Response:
 
 
 def create_app(state: AppState, scan_on_start: bool = False, enable_jobs: bool = False) -> FastAPI:
+    import asyncio  # noqa: PLC0415
     from contextlib import asynccontextmanager
+
+    async def first_refresh() -> None:
+        from aiswap.service.jobs import logger, refresh_catalog_job  # noqa: PLC0415
+
+        try:
+            await refresh_catalog_job(state.session_factory)
+        except Exception as exc:  # noqa: BLE001 - first-refresh failure must not stop serving
+            logger.warning("initial catalog refresh failed: %s", exc)
+
+    async def import_found_credentials() -> None:
+        from aiswap import discovery  # noqa: PLC0415
+        from aiswap.notifier import notify  # noqa: PLC0415
+
+        result = await asyncio.to_thread(discovery.scan)
+        async with state.session_factory() as session:
+            imported = await discovery.import_new(session, result)
+            await session.commit()
+            if imported:
+                await notify(
+                    session,
+                    kind="system",
+                    title=f"PC scan: imported {len(imported)} credential(s)",
+                    detail=", ".join(sorted({c.label for c in imported})),
+                )
+                await session.commit()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        # The port answers first: the first catalog refresh and the PC scan can take a minute on a
+        # cold start, and a client waiting on 127.0.0.1 should not wait for them.
         tasks: list[Any] = []
         if enable_jobs:
-            from aiswap.service.jobs import refresh_catalog_job, start_jobs, stop_jobs  # noqa: PLC0415
+            from aiswap import cli_watch  # noqa: PLC0415
+            from aiswap.service.jobs import start_jobs, stop_jobs  # noqa: PLC0415
 
-            try:
-                await refresh_catalog_job(state.session_factory)
-            except Exception as exc:  # noqa: BLE001 — first-refresh failure must not stop serving
-                from aiswap.service.jobs import logger  # noqa: PLC0415
-
-                logger.warning("initial catalog refresh failed: %s", exc)
             tasks = start_jobs(
                 state.session_factory,
                 state.settings.refresh_schedule_hours,
                 state.settings.retention_days,
             )
-            import asyncio  # noqa: PLC0415
-
-            from aiswap import cli_watch  # noqa: PLC0415
-
             tasks.append(asyncio.create_task(cli_watch.loop(state.session_factory, lambda: state.settings)))
+            tasks.append(asyncio.create_task(first_refresh()))
         if scan_on_start:
-            from aiswap.discovery import import_new  # noqa: PLC0415
-            from aiswap.discovery import scan as pc_scan
-            from aiswap.notifier import notify  # noqa: PLC0415
-
-            result = pc_scan()
-            async with state.session_factory() as session:
-                imported = await import_new(session, result)
-                await session.commit()
-                if imported:
-                    await notify(
-                        session,
-                        kind="system",
-                        title=f"PC scan: imported {len(imported)} credential(s)",
-                        detail=", ".join(sorted({c.label for c in imported})),
-                    )
-                    await session.commit()
+            tasks.append(asyncio.create_task(import_found_credentials()))
         yield
         from aiswap import relay  # noqa: PLC0415
 

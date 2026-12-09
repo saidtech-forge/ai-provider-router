@@ -171,3 +171,31 @@ def test_the_ci_keyring_fallback_loads():
     )
     assert result.returncode == 0, result.stderr[-2000:]
     assert result.stdout.strip() == "PlaintextKeyring"
+
+
+async def test_the_port_answers_before_the_first_catalog_refresh(engine, monkeypatch):
+    import asyncio
+    import time
+
+    import httpx
+
+    from aiswap.proxy.app import create_app
+    from aiswap.proxy.context import AppState
+    from aiswap.service import jobs
+
+    gate = asyncio.Event()
+
+    async def slow_refresh(_session_factory) -> None:
+        await gate.wait()
+
+    monkeypatch.setattr(jobs, "refresh_catalog_job", slow_refresh)
+    state = AppState(aiswap_db.make_sessionmaker(engine), Settings(), static_dir=None)
+    app = create_app(state, enable_jobs=True)
+
+    started = time.monotonic()
+    async with app.router.lifespan_context(app):
+        assert time.monotonic() - started < 5
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8787") as client:
+            assert (await client.get("/healthz", timeout=5)).status_code == 200
+        gate.set()
