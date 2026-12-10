@@ -25,6 +25,7 @@ export function Layout({ children }: { children: ReactNode }) {
     { id: 'pools', label: t('nav.pools') },
     { id: 'usage', label: t('nav.usage') },
     { id: 'notifications', label: t('nav.notifications') },
+    { id: 'clients', label: t('nav.clients') },
     { id: 'settings', label: t('nav.settings') },
   ]
 
