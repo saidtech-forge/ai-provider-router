@@ -590,6 +590,7 @@ async def adopt_legacy_rows(session: AsyncSession, accounts: list[Account]) -> i
 async def refresh_all(session: AsyncSession) -> list[dict[str, Any]]:
     accounts = (await session.execute(select(Account))).scalars().all()
     await adopt_legacy_rows(session, list(accounts))
+    await session.commit()  # never hold a write transaction across the provider calls below
     results: list[dict[str, Any]] = []
     # Claude plan accounts copy the Anthropic accounts' fresh list, so they go last.
     for account in sorted(accounts, key=lambda a: a.provider == "claude-cli"):
@@ -599,9 +600,11 @@ async def refresh_all(session: AsyncSession) -> list[dict[str, Any]]:
         except Exception as exc:  # noqa: BLE001 — one account failing must not stop the others
             session.add(CatalogSync(provider=key, ran_at=iso_now(), result="error", detail=str(exc)[:500]))
             results.append({"provider": key, "result": "error", "detail": str(exc)})
+            await session.commit()
             continue
         session.add(CatalogSync(provider=key, ran_at=iso_now(), result="ok", detail=detail))
         results.append({"provider": key, "result": "ok", "new": fresh, "detail": detail})
+        await session.commit()  # one account at a time: management writes stay possible during a refresh
     live_keys = {catalog_key(account) for account in accounts}
     for entry in (await session.execute(select(CatalogEntry))).scalars().all():
         if entry.provider not in live_keys:
@@ -610,5 +613,5 @@ async def refresh_all(session: AsyncSession) -> list[dict[str, Any]]:
         if sync.provider not in live_keys:
             await session.delete(sync)
     await mark_mapped(session)
-    await session.flush()
+    await session.commit()
     return results
