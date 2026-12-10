@@ -199,3 +199,34 @@ async def test_the_port_answers_before_the_first_catalog_refresh(engine, monkeyp
         async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8787") as client:
             assert (await client.get("/healthz", timeout=5)).status_code == 200
         gate.set()
+
+
+@pytest.mark.parametrize(
+    ("platform", "target", "expected"),
+    [
+        ("darwin", "Library/LaunchAgents/com.aiswap.gateway.plist", "<key>RunAtLoad</key><true/>"),
+        ("linux", ".config/systemd/user/aiswap.service", "ExecStart="),
+    ],
+)
+def test_autostart_on_macos_and_linux(tmp_path, monkeypatch, platform, target, expected, capsys):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(servicectl.Path, "home", lambda: home)
+    monkeypatch.setattr(servicectl.sys, "platform", platform)
+    from pathlib import Path as Program
+
+    monkeypatch.setattr(servicectl, "autostart_program", lambda: (Program("/opt/aiswap"), ["tray"]))
+    ran: list[tuple[str, ...]] = []
+    monkeypatch.setattr(
+        servicectl,
+        "_run",
+        lambda *command: ran.append(command) or "",
+    )
+
+    assert "registered autostart" in servicectl.install()
+    file = home / target
+    assert expected in file.read_text(encoding="utf-8")
+
+    assert "autostart removed" in servicectl.uninstall()
+    assert not file.exists()
+    assert ran  # enable and disable were attempted
