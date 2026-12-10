@@ -14,13 +14,18 @@ from aiswap.proxy import anthropic_routes, oauth_routes, openai_routes, relay_ro
 from aiswap.proxy.context import AppState, GatewayAuthError
 from aiswap.proxy.streaming import GatewayError
 
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
 
-def _spa_response(state: AppState, asset_path: str | None) -> Response:
+
+def _spa_response(state: AppState, asset_path: str | None, host: str = "") -> Response:
     """Serve the SPA; inject the loopback proxy token so the dashboard never needs a paste.
 
-    Reachable only from loopback with an approved Host header — the same trust boundary
-    as the dashboard itself; other Windows users or remote hosts cannot reach it.
+    Reachable only from loopback with an approved Host header. The port is loopback-only, which
+    keeps remote hosts out; another local user can still reach it, so the token is only as safe as
+    the machine. The API never returns the token; only this page carries it.
     """
+    if host and host.split(":")[0] not in LOCAL_HOSTS:  # a DNS-rebinding page cannot read the token
+        return JSONResponse({"detail": "forbidden"}, status_code=403)
     if state.static_dir is None or not (state.static_dir / "index.html").exists():
         return JSONResponse({"detail": "dashboard not built"}, status_code=404)
     if asset_path:
@@ -131,11 +136,11 @@ def create_app(state: AppState, scan_on_start: bool = False, enable_jobs: bool =
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="spa-assets")
 
     @app.get("/", include_in_schema=False, response_model=None)
-    async def spa_index() -> Response:
-        return _spa_response(state, None)
+    async def spa_index(request: Request) -> Response:
+        return _spa_response(state, None, request.headers.get("host", ""))
 
     @app.get("/{full_path:path}", include_in_schema=False, response_model=None)
-    async def spa_fallback(full_path: str) -> Response:
-        return _spa_response(state, full_path or None)
+    async def spa_fallback(request: Request, full_path: str) -> Response:
+        return _spa_response(state, full_path or None, request.headers.get("host", ""))
 
     return app

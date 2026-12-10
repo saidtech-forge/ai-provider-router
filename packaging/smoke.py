@@ -66,7 +66,8 @@ def full_checks() -> None:
     token = secrets.get_proxy_token()
     auth = {"Authorization": f"Bearer {token}"}
     page = httpx.get(base + "/", timeout=30)
-    results["dashboard served"] = page.status_code == 200 and "__AISWAP_TOKEN__" in page.text
+    token_in_page = page.text.split("__AISWAP_TOKEN__=")[-1].split("</script>")[0].strip() if "__AISWAP_TOKEN__" in page.text else ""
+    results["dashboard served"] = page.status_code == 200 and token_in_page == f'"{token}"'
     asset = page.text.split('src="')[1].split('"')[0] if 'src="' in page.text else ""
     results["dashboard script served"] = bool(asset) and httpx.get(base + asset, timeout=30).status_code == 200
     results["management API"] = httpx.get(base + "/api/accounts", headers=auth, timeout=60).status_code == 200

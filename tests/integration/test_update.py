@@ -53,6 +53,7 @@ def test_a_failed_upgrade_restores_the_old_engine(newer, capsys):
     outcome["1.2.0"] = 2
     assert update.main(["--yes"]) == 1
     assert applied(calls) == ["1.2.0", "1.0.0"]
+    assert ("1.0.0", ("--reinstall-package", "litellm")) in calls  # the flag that forces the restore
     assert "restored LiteLLM 1.0.0" in capsys.readouterr().out
 
 
@@ -62,6 +63,13 @@ def test_nothing_changes_without_a_yes(newer, monkeypatch):
     assert update.main([]) == 0
     assert update.main(["--check"]) == 0
     assert applied(calls) == []
+
+
+def test_another_program_holding_the_engine_blocks_the_upgrade(newer, monkeypatch):
+    calls, _ = newer
+    monkeypatch.setattr(update, "engine_unlocked", lambda: False)
+    assert update.main(["--yes"]) == 1
+    assert calls == []
 
 
 def test_a_running_gateway_blocks_the_upgrade(newer, monkeypatch):

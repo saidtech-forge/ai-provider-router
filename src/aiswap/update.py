@@ -26,6 +26,22 @@ from platformdirs import user_data_dir
 PYPI_URL = "https://pypi.org/pypi/litellm/json"
 NOTES_URL = "https://github.com/BerriAI/litellm/releases"
 PROVIDERS_CODE = "import json, litellm; print(json.dumps([getattr(p, 'value', p) for p in litellm.provider_list]))"
+UV_TIMEOUT_S = 600
+
+
+def engine_unlocked() -> bool:
+    """Windows refuses to replace a loaded compiled module; renaming one proves it is free."""
+    import litellm  # noqa: PLC0415 - the installed package, not the module in use
+
+    native = sorted(Path(litellm.__file__).parent.rglob("*.pyd"))
+    for file in native:
+        aside = file.with_name(file.name + ".aiswap-check")
+        try:
+            file.rename(aside)
+            aside.rename(file)
+        except OSError:
+            return False
+    return True
 
 
 def installed_version() -> str:
@@ -78,11 +94,16 @@ def uv_install(uv: str, target: str, *extra: str) -> subprocess.CompletedProcess
         capture_output=True,
         text=True,
         check=False,
+        timeout=UV_TIMEOUT_S,
     )
 
 
 def upgrade(uv: str, current: str, latest: str) -> int:
-    before = providers()
+    try:
+        before = providers()
+    except (subprocess.SubprocessError, ValueError) as error:
+        print(f"the installed engine cannot even be imported, so it is not upgraded here: {error}")
+        return 1
     result = uv_install(uv, latest)
     try:
         if result.returncode != 0:
@@ -90,7 +111,7 @@ def upgrade(uv: str, current: str, latest: str) -> int:
         after = providers()
     except (RuntimeError, subprocess.SubprocessError) as error:
         print(f"upgrade failed: {str(error)[-1500:]}")
-        restored = uv_install(uv, current, "--reinstall-package", "litellm")
+        restored = uv_install(uv, current, "--reinstall-package", "litellm")  # forces the old files back
         if restored.returncode == 0:
             print(f"restored LiteLLM {current}")
         else:
@@ -142,6 +163,10 @@ def main(argv: list[str]) -> int:
         return 1
     if gateway_running(port := gateway_port()):
         print(f"The gateway is running on port {port}. Quit it (tray > Quit, or Ctrl+C), then run this again.")
+        return 1
+    if not engine_unlocked():
+        print("Another program still has the engine loaded (a gateway on another port? a Python shell?).")
+        print("Quit it, then run this again: replacing the files now would leave the engine broken.")
         return 1
     plan = uv_install(uv, latest, "--dry-run")
     print(plan.stderr.strip())
