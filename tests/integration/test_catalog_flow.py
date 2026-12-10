@@ -152,3 +152,53 @@ async def test_pool_rejects_a_non_integer_account_id(app_client, session, mock_s
         "/api/pools/mock-ok", json={"entries": [{"account_id": "suggested:openai:glm", "position": 1}]}
     )
     assert response.status_code == 422
+
+
+async def test_a_management_write_is_not_blocked_by_a_running_refresh(engine, monkeypatch):
+    import asyncio
+    import time
+
+    from sqlalchemy import text
+    from tests.mock_provider import MockProvider
+
+    from aiswap import catalog
+    from aiswap import db as aiswap_db
+    from aiswap.models import Account
+
+    provider = MockProvider(models=["mock-ok"])
+    provider.start()
+    sm = aiswap_db.make_sessionmaker(engine)
+
+    async def prepare() -> None:
+        async with sm() as session:
+            for label in ("first", "second"):
+                session.add(
+                    Account(provider="openai", label=label, kind="api_key", state="active",
+                            base_url_override=provider.base_url)
+                )
+            await session.commit()
+
+    await prepare()
+    real = catalog.refresh_account
+
+    async def slow_second(session, account):
+        if account.label == "second":
+            await asyncio.sleep(1.0)  # the provider call, before anything is written
+        return await real(session, account)
+
+    monkeypatch.setattr(catalog, "refresh_account", slow_second)
+    try:
+        async with sm() as refreshing:
+            task = asyncio.create_task(catalog.refresh_all(refreshing))
+            await asyncio.sleep(0.4)  # inside the second account's provider call
+            started = time.monotonic()
+            async with sm() as writer:
+                await writer.execute(text("PRAGMA busy_timeout=200"))
+                await writer.execute(text("CREATE TABLE IF NOT EXISTS probe (x INTEGER)"))
+                await writer.execute(text("INSERT INTO probe VALUES (1)"))
+                await writer.commit()
+            elapsed = time.monotonic() - started
+            await task
+        assert elapsed < 0.8  # before: blocked on the refresh's open transaction until it finished
+    finally:
+        provider.stop()
