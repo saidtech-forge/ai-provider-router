@@ -86,6 +86,7 @@ async def status(request: Request) -> dict[str, Any]:
     return {
         "version": "0.1.0",
         "proxy_up": True,
+        "paused": state.settings.paused,
         "port": state.settings.port,
         "accounts": [
             _account_view(a, remaining_by_account.get(a.id, 0), reason_by_account.get(a.id)) for a in accounts
