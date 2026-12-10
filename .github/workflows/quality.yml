@@ -17,5 +17,5 @@ jobs:
           if [ "${COUNT:-0}" -gt 1000 ]; then echo "::warning::PR exceeds 1000 changed lines"; fi
       - name: Conventional commit titles
         run: |
-          git log --format='%s' origin/"$GITHUB_BASE_REF"..HEAD | grep -E '^(feat|fix|refactor|docs|test|ci|perf|chore)(\(.+\))?!?: ' || {
+          git log --format='%s' origin/"$GITHUB_BASE_REF"..HEAD | grep -E '^(feat|fix|refactor|docs|test|ci|perf|chore|build)(\(.+\))?!?: ' || {
             echo "::error::Commits must follow conventional commits"; exit 1; }
