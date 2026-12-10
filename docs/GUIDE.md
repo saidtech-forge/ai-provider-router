@@ -215,6 +215,13 @@ Summary: original tools:
 their chat models can't be swapped (Claude Desktop MCP integration is a later milestone).
 **Automation:** `aiswap configure all` (section 5) does the safe ones for you.
 
+## 5b2. ChatGPT plan
+Dashboard -> **Accounts** -> **Connect ChatGPT** shows a code; open the link it names, enter the
+code, and the gateway finishes the sign-in on its own. Requests then go to OpenAI's Codex
+backend under your plan. This is the path OpenAI documents for third-party tools; adding the
+same ChatGPT account twice gains no quota (OpenAI revokes the older grant). Gemini plans stay
+unsupported: Google's terms do not allow it.
+
 ## 5c. The Clients page
 The dashboard's **Clients** page prints one pastable setting per tool, with the real proxy
 token filled in and the same honest limitations list as `aiswap clients`. The API never

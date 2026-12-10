@@ -1,10 +1,11 @@
-"""Local stand-in for auth.openai.com and api.openai.com (sign-in, token rotation, models, Responses).
+"""Local stand-in for auth.openai.com and chatgpt.com/backend-api/codex.
 
-Behaviour by model slug on POST /v1/responses:
-- gpt-text   → "hello" streamed in two deltas, then response.completed with usage
-- gpt-tool   → text, then a function_call whose arguments arrive in pieces
-- gpt-limit  → HTTP 429 with the ChatGPT usage-limit error code
-- gpt-failed → response.failed inside the stream
+Device sign-in: an unapproved poll answers 403, approving it returns an authorization code the
+token endpoint swaps for tokens. Behaviour by model on POST /backend-api/codex/responses:
+- gpt-text   -> "hello" streamed in two deltas, then response.completed with usage
+- gpt-tool   -> text, then a function_call whose arguments arrive in pieces
+- gpt-limit  -> HTTP 429 with the ChatGPT usage-limit error code
+- gpt-failed -> response.failed inside the stream
 """
 
 from __future__ import annotations
@@ -34,59 +35,72 @@ class MockOpenAI:
     def __init__(self) -> None:
         self.private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self.base_url = ""
-        self.nonce = ""
-        self.scope = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
+        self.user_code = "CODE-1"
+        self.device_auth_id = "dev-1"
+        self.interval = "1"
+        self.approved = False
+        self.exchange_error = False
         self.email = "owner@example.com"
         self.subject = "user-123"
-        self.issued_client_id = "oaiapp_test"
+        self.account_id = "acct-1"
+        self.plan = "plus"
         self.refresh_calls = 0
         self.current_refresh = "rt-1"
         self.reject_refresh = False
         self.requests: list[dict[str, Any]] = []
         self.revoked: list[str] = []
-        self._server: uvicorn.Server | None = None
-        self._thread: threading.Thread | None = None
 
-    def _id_token(self, client_id: str) -> str:
+    def _access_token(self, number: int) -> str:
         claims = {
             "iss": ISSUER,
-            "aud": client_id,
             "sub": self.subject,
             "email": self.email,
-            "nonce": self.nonce,
             "exp": int(time.time()) + 3600,
+            "https://api.openai.com/auth": {
+                "chatgpt_account_id": self.account_id,
+                "chatgpt_plan_type": self.plan,
+                "chatgpt_data_residency": "us",
+            },
         }
         return jwt.encode(claims, self.private_key, algorithm="RS256", headers={"kid": KID})
+
+    def _tokens(self, number: int) -> dict[str, Any]:
+        return {
+            "access_token": self._access_token(number),
+            "refresh_token": self.current_refresh,
+            "token_type": "Bearer",
+            "expires_in": 3600,
+        }
 
     def build(self) -> FastAPI:
         app = FastAPI()
         mock = self
 
-        @app.get("/.well-known/openid-configuration")
-        async def discovery() -> dict[str, str]:
-            return {"jwks_uri": f"{mock.base_url}/jwks", "revocation_endpoint": f"{mock.base_url}/revoke"}
+        @app.post("/api/accounts/deviceauth/usercode")
+        async def device_code(request: Request) -> dict[str, str]:
+            body = await request.json()
+            assert body.get("client_id"), "a client id is required"
+            return {"user_code": mock.user_code, "device_auth_id": mock.device_auth_id, "interval": mock.interval}
 
-        @app.get("/jwks")
-        async def jwks() -> dict[str, Any]:
-            jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(mock.private_key.public_key()))
-            return {"keys": [{**jwk, "kid": KID, "alg": "RS256", "use": "sig"}]}
+        @app.post("/api/accounts/deviceauth/token")
+        async def device_poll(request: Request) -> JSONResponse:
+            body = await request.json()
+            if body.get("device_auth_id") != mock.device_auth_id or body.get("user_code") != mock.user_code:
+                return JSONResponse({"error": "not_found"}, status_code=404)
+            if not mock.approved:
+                return JSONResponse({"error": "authorization_pending"}, status_code=403)
+            return JSONResponse({"authorization_code": "ac-1", "code_verifier": "cv-1"})
 
-        @app.post("/token")
+        @app.post("/oauth/token")
         async def token(request: Request) -> JSONResponse:
             form = dict(parse_qsl((await request.body()).decode()))
             if form.get("grant_type") == "authorization_code":
-                client_id = str(form["client_id"])
+                if mock.exchange_error:
+                    return JSONResponse({"error": "invalid_grant"}, status_code=400)
+                assert form.get("code") == "ac-1" and form.get("code_verifier") == "cv-1"
+                assert form.get("redirect_uri") == "https://auth.openai.com/deviceauth/callback"
                 mock.current_refresh = "rt-1"
-                return JSONResponse(
-                    {
-                        "access_token": "at-1",
-                        "refresh_token": mock.current_refresh,
-                        "id_token": mock._id_token(client_id),
-                        "token_type": "Bearer",
-                        "expires_in": 3600,
-                        "scope": mock.scope,
-                    }
-                )
+                return JSONResponse(mock._tokens(1))
             mock.refresh_calls += 1
             if mock.reject_refresh or form.get("refresh_token") != mock.current_refresh:
                 return JSONResponse(
@@ -94,29 +108,29 @@ class MockOpenAI:
                 )
             number = mock.refresh_calls + 1
             mock.current_refresh = f"rt-{number}"
-            return JSONResponse(
-                {"access_token": f"at-{number}", "refresh_token": mock.current_refresh, "expires_in": 3600}
-            )
+            return JSONResponse(mock._tokens(number))
 
-        @app.post("/revoke")
+        @app.post("/oauth/revoke")
         async def revoke(request: Request) -> JSONResponse:
             mock.revoked.append(dict(parse_qsl((await request.body()).decode())).get("token", ""))
             return JSONResponse({})
 
-        @app.get("/v1/models")
-        async def models() -> dict[str, Any]:
-            return {
-                "models": [
-                    {"slug": "gpt-text", "display_name": "GPT Text", "visibility": "list"},
-                    {"slug": "gpt-tool", "display_name": "GPT Tool", "visibility": "list"},
-                    {"slug": "gpt-hidden", "display_name": "Hidden", "visibility": "hide"},
-                ]
-            }
+        @app.get("/backend-api/codex/models")
+        async def models(request: Request) -> dict[str, Any]:
+            assert request.headers.get("chatgpt-account-id") == mock.account_id
+            return {"models": [{"id": "gpt-text"}, {"id": "gpt-tool"}]}
 
-        @app.post("/v1/responses")
+        @app.post("/backend-api/codex/responses")
         async def responses(request: Request) -> Any:
             body = await request.json()
-            mock.requests.append({"body": body, "auth": request.headers.get("authorization", "")})
+            mock.requests.append(
+                {
+                    "body": body,
+                    "auth": request.headers.get("authorization", ""),
+                    "account": request.headers.get("chatgpt-account-id", ""),
+                    "originator": request.headers.get("originator", ""),
+                }
+            )
             model = body.get("model")
             if model == "gpt-limit":
                 return JSONResponse(

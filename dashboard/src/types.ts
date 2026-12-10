@@ -21,6 +21,7 @@ export interface Subscription {
 export interface LoginStart {
   attempt_id: string
   authorize_url: string
+  user_code?: string
 }
 
 export interface LoginStatus {

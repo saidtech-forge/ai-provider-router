@@ -157,11 +157,13 @@ function AddAccountDialog({ onClose }: { onClose: () => void }) {
 function useChatGPTLogin() {
   const qc = useQueryClient()
   const [attempt, setAttempt] = useState<string | null>(null)
+  const [code, setCode] = useState<string | null>(null)
 
   const start = useMutation({
     mutationFn: (accountId?: string) => api.chatgptLogin(accountId),
     onSuccess: (res) => {
       setAttempt(res.attempt_id)
+      setCode(res.user_code ?? null)
       window.open(res.authorize_url, '_blank', 'noopener')
     },
   })
@@ -179,7 +181,7 @@ function useChatGPTLogin() {
     void qc.invalidateQueries({ queryKey: ['subscriptions'] })
     void qc.invalidateQueries({ queryKey: ['catalog'] })
   }
-  return { start, attempt, status: statusQ.data }
+  return { start, attempt, code, status: statusQ.data }
 }
 
 function SubscriptionsPanel() {
@@ -275,6 +277,11 @@ function SubscriptionsPanel() {
             </div>
           ))}
         </div>
+        {login.attempt && login.code && login.status?.status === 'pending' && (
+          <p data-testid="login-code" className="mt-3 text-fg">
+            {t('subs.enter_code')} <code className="text-cyan">{login.code}</code>
+          </p>
+        )}
         {login.attempt && (
           <p
             data-testid="login-status"

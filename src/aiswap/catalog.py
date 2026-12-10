@@ -290,10 +290,6 @@ async def ollama_details(root: str, model_id: str) -> dict[str, Any] | None:
 
 async def listing_request(account: Account) -> tuple[str, dict[str, str]] | None:
     """Like listing_target, but a subscription login first obtains a fresh access token."""
-    if account.kind == "oauth_subscription":
-        from aiswap import chatgpt  # noqa: PLC0415
-
-        return chatgpt.MODELS_URL, {"Authorization": f"Bearer {await chatgpt.access_token(account)}"}
     return listing_target(account)
 
 
@@ -504,6 +500,19 @@ async def refresh_account(session: AsyncSession, account: Account) -> tuple[int,
     """Refresh one account's model list under its catalog key. Raises CatalogFetchError."""
     if account.provider == "claude-cli":
         return await _refresh_claude_cli(session, account)
+    if account.provider == "chatgpt":
+        from aiswap import chatgpt  # noqa: PLC0415
+
+        token = await chatgpt.access_token(account)
+        key = catalog_key(account)
+        listed: set[str] = set()
+        for model in await chatgpt.list_models(token):
+            model_id = str(model.get("id") or "")
+            if model_id:
+                listed.add(model_id)
+                await upsert_entry(session, key, model_id, "", None, {})
+        await mark_missing_retired(session, key, listed)
+        return 0, f"{len(listed)} model{'s' if len(listed) != 1 else ''}"
     target = await listing_request(account)
     if target is None:
         raise CatalogFetchError("no model listing available for this provider yet")
@@ -518,19 +527,19 @@ async def refresh_account(session: AsyncSession, account: Account) -> tuple[int,
     ollama = ollama_root(account)
     for model in _parse_models(response.json()):
         model_id = model["id"]
-        listed = model["details"]
+        details_row = model["details"]
         if ollama:
             shown = await ollama_details(ollama, model_id)
             if shown is None:
                 continue  # retired by Ollama: left out of `seen`, so it is marked retired and never routed
-            listed = {**shown, "description": listed.get("description", "")}
+            details_row = {**shown, "description": details_row.get("description", "")}
         seen.add(model_id)
         prices = model["prices"] or (None if account.kind == "oauth_subscription" else table_prices(account, model_id))
         if ollama:
             # Local models cost nothing per token; :cloud ones are billed by Ollama at a price the gateway can't
             # see (LiteLLM lists every ollama/* model as $0, which is wrong for those).
             prices = dict.fromkeys(PRICE_FIELDS, 0) if "cloud" not in model_id else model["prices"]
-        details = merge_details(listed, table_details(account, model_id))
+        details = merge_details(details_row, table_details(account, model_id))
         if await upsert_entry(session, key, model_id, model["display"], prices, details) == "new":
             fresh += 1
     await mark_missing_retired(session, key, seen)

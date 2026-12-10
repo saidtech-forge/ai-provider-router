@@ -3,7 +3,8 @@
 > **STATUS (2026-12-06): ALL PHASES IMPLEMENTED.** Full suite green: ruff clean, mypy clean (28 files),
 > 34 backend tests (real SQLite + real OS keyring + real-HTTP mock providers), dashboard tsc + 8 vitest
 > + 6 Playwright e2e with EN/AR-RTL screenshots, packaged-app e2e smoke (SPA + healthz + auth guards).
-> Honest deferrals carried forward: OAuth subscription spike (FR-006 gate, v0.2 only).
+> Subscription logins: Claude plans (CLI relay) and ChatGPT plans (Codex device sign-in) are
+> supported; Gemini plans stay unsupported by its provider's terms.
 > macOS/Linux autostart, PyInstaller exe plus Inno Setup installer, the guided `aiswap update`
 > and the dashboard Clients page are built (2026-12-09; see packaging/ and src/aiswap/update.py).
 

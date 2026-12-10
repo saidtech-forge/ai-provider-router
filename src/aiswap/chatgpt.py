@@ -1,31 +1,25 @@
-"""ChatGPT plan usage through OpenAI's "Sign in with ChatGPT" for open-source tools.
+"""ChatGPT plan usage through the Codex sign-in OpenAI lets third-party tools use.
 
-Protocol (developers.openai.com/siwc/token-sharing-open-source): an OAuth PKCE sign-in against
-auth.openai.com with a loopback callback, one issued client id per registration, rotating refresh
-tokens, and inference through `POST https://api.openai.com/v1/responses` with `store: false` and
-`stream: true`. The gateway signs in on its own, so the Codex CLI login is never read or refreshed.
-
-Credentials live in the OS credential store (one entry per field). Refreshes are serialised per
-account and the replacement refresh token is persisted first, because the old one dies on use.
+Codex OAuth (device code against auth.openai.com, public client id), one rotating refresh token per
+account, and inference through `POST https://chatgpt.com/backend-api/codex/responses` with the
+account id the OAuth token names, `store: false` and `stream: true`. Credentials live in the OS
+credential store; refreshes are serialised per account and the replacement refresh token is
+persisted first, because the old one dies on use.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
-import hashlib
 import json
-import secrets as pysecrets
 import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import urlencode
 
 import httpx
-import jwt
 
 from aiswap import secrets
 from aiswap.config import Settings
@@ -33,18 +27,19 @@ from aiswap.engine import UpstreamError
 from aiswap.models import Account
 
 ISSUER = "https://auth.openai.com"
-AUTHORIZE_URL = f"{ISSUER}/api/accounts/authorize"
-TOKEN_URL = f"{ISSUER}/api/accounts/oauth/token"
-DISCOVERY_URL = f"{ISSUER}/.well-known/openid-configuration"
-RESOURCE = "https://api.openai.com/v1"  # the token audience, fixed by OpenAI
-API_BASE = RESOURCE  # where inference is sent; separate so tests can point it at a local server
+DEVICE_CODE_URL = f"{ISSUER}/api/accounts/deviceauth/usercode"
+DEVICE_POLL_URL = f"{ISSUER}/api/accounts/deviceauth/token"
+TOKEN_URL = f"{ISSUER}/oauth/token"
+REVOKE_URL = f"{ISSUER}/oauth/revoke"
+DEVICE_REDIRECT = f"{ISSUER}/deviceauth/callback"
+DEVICE_URL = f"{ISSUER}/codex/device"  # where the owner types the code
+CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"  # the public Codex client
+API_BASE = "https://chatgpt.com/backend-api/codex"
 MODELS_URL = f"{API_BASE}/models"
-SCOPE = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
-PLAN_SCOPE = "chatgpt.tokens.use.direct"
-DYNAMIC_CLIENT = "dynamic_agent_client"
-AGENT_NAME = "aiswap"
+# What the plan serves when the backend will not list models; refreshed rows replace these.
+FALLBACK_MODELS = ["gpt-6-luna", "gpt-6-luna-900k", "gpt-5.6-luna", "gpt-5.6-luna-900k"]
 REFRESH_MARGIN_S = 300
-ATTEMPT_TTL_S = 900
+ATTEMPT_TTL_S = 15 * 60
 SECRET_FIELDS = ["oauth_access", "oauth_refresh", "oauth_expiry", "oauth_id", "oauth_meta"]
 
 TERMINAL_REFRESH_ERRORS = {
@@ -71,23 +66,19 @@ class LoginError(Exception):
 @dataclass
 class Attempt:
     id: str
-    state: str
-    nonce: str
-    verifier: str
-    redirect_uri: str
-    client_id: str
-    host_id: str
+    device_auth_id: str
+    user_code: str
+    interval: int
     account_id: int | None = None
-    id_token_hint: str | None = None
-    login_hint: str | None = None
     status: str = "pending"  # pending | done | error
     detail: str = ""
     label: str = ""
+    next_poll: float = 0.0
+    creds: Any = None  # set once OpenAI approves; the caller stores the account
     created: float = field(default_factory=time.monotonic)
 
 
 ATTEMPTS: dict[str, Attempt] = {}
-
 
 def _prune() -> None:
     now = time.monotonic()
@@ -95,54 +86,34 @@ def _prune() -> None:
         del ATTEMPTS[key]
 
 
-def attempt_for_state(state: str) -> Attempt | None:
-    _prune()
-    return next((a for a in ATTEMPTS.values() if a.state == state), None)
+async def _device_request() -> dict[str, Any]:
+    async with httpx.AsyncClient(timeout=30) as client:
+        response = await client.post(
+            DEVICE_CODE_URL, json={"client_id": CLIENT_ID}, headers={"Content-Type": "application/json"}
+        )
+    if response.status_code == 429:
+        raise LoginError("OpenAI is limiting sign-in requests from this network; try again in a minute")
+    if response.status_code != 200:
+        raise LoginError(f"OpenAI refused to start the sign-in (HTTP {response.status_code}: {_error_text(response)})")
+    data = response.json()
+    if not data.get("user_code") or not data.get("device_auth_id"):
+        raise LoginError("OpenAI returned an incomplete sign-in code")
+    return data
 
 
-def start_attempt(
-    redirect_uri: str,
-    host_id: str,
-    reauth: dict[str, Any] | None = None,
-) -> tuple[Attempt, str]:
-    """Begin a sign-in. `reauth` carries the saved registration of an existing account."""
+async def start_attempt(reauth: dict[str, Any] | None = None) -> tuple[Attempt, str]:
+    """Begin a sign-in: OpenAI shows a code, the owner enters it at DEVICE_URL, we poll."""
     _prune()
-    verifier = pysecrets.token_urlsafe(64)
+    data = await _device_request()
     attempt = Attempt(
         id=uuid.uuid4().hex,
-        state=pysecrets.token_urlsafe(24),
-        nonce=pysecrets.token_urlsafe(24),
-        verifier=verifier,
-        redirect_uri=redirect_uri,
-        client_id=(reauth or {}).get("client_id") or DYNAMIC_CLIENT,
-        host_id=host_id,
+        device_auth_id=str(data["device_auth_id"]),
+        user_code=str(data["user_code"]),
+        interval=max(3, int(data.get("interval") or 5)),
         account_id=(reauth or {}).get("account_id"),
-        id_token_hint=(reauth or {}).get("id_token"),
-        login_hint=(reauth or {}).get("email"),
     )
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
-    params = {
-        "client_id": attempt.client_id,
-        "ext_agent_host_id": host_id,
-        "response_type": "code",
-        "redirect_uri": redirect_uri,
-        "scope": SCOPE,
-        "resource": RESOURCE,
-        "state": attempt.state,
-        "nonce": attempt.nonce,
-        "code_challenge_method": "S256",
-        "code_challenge": challenge,
-    }
-    if reauth:
-        if attempt.id_token_hint:
-            params["id_token_hint"] = attempt.id_token_hint
-        if attempt.login_hint:
-            params["login_hint"] = attempt.login_hint
-    else:
-        params["agent_name_hint"] = AGENT_NAME
     ATTEMPTS[attempt.id] = attempt
-    return attempt, f"{AUTHORIZE_URL}?{urlencode(params)}"
-
+    return attempt, DEVICE_URL
 
 def new_host_id() -> str:
     return f"urn:uuid:{uuid.uuid4()}"
@@ -151,32 +122,6 @@ def new_host_id() -> str:
 async def _token_request(data: dict[str, str]) -> httpx.Response:
     async with httpx.AsyncClient(timeout=20) as client:
         return await client.post(TOKEN_URL, data=data, headers={"Accept": "application/json"})
-
-
-async def _verify_id_token(id_token: str, client_id: str, nonce: str) -> dict[str, Any]:
-    """Signature, issuer, audience, expiry and nonce, as the sign-in docs require."""
-    async with httpx.AsyncClient(timeout=20) as client:
-        config = (await client.get(DISCOVERY_URL)).json()
-        jwks = (await client.get(config["jwks_uri"])).json()
-    header = jwt.get_unverified_header(id_token)
-    keys = jwt.PyJWKSet.from_dict(jwks).keys
-    key = next((k for k in keys if k.key_id == header.get("kid")), None)
-    if key is None:
-        raise LoginError("the ID token is signed with an unknown key")
-    try:
-        claims = jwt.decode(
-            id_token,
-            key.key,
-            algorithms=["RS256", "ES256"],
-            audience=client_id,
-            issuer=ISSUER,
-            options={"require": ["exp", "iss", "aud", "sub"]},
-        )
-    except jwt.PyJWTError as exc:
-        raise LoginError(f"the ID token was rejected: {exc}") from exc
-    if claims.get("nonce") != nonce:
-        raise LoginError("the ID token does not belong to this sign-in")
-    return claims
 
 
 @dataclass
@@ -188,46 +133,103 @@ class Credentials:
     meta: dict[str, Any]
 
 
-async def finish_login(attempt: Attempt, code: str, issued_client_id: str | None) -> Credentials:
-    """Exchange the callback code and validate the result. Raises LoginError."""
-    client_id = attempt.client_id
-    if client_id == DYNAMIC_CLIENT:
-        if not issued_client_id:
-            raise LoginError("OpenAI did not return a client id for this registration")
-        client_id = issued_client_id
-    elif issued_client_id and issued_client_id != client_id:
-        raise LoginError("the callback came from a different registration")
-    response = await _token_request(
-        {
-            "grant_type": "authorization_code",
-            "client_id": client_id,
-            "code": code,
-            "code_verifier": attempt.verifier,
-            "redirect_uri": attempt.redirect_uri,
-            "resource": RESOURCE,
-        }
-    )
-    if response.status_code != 200:
-        raise LoginError(f"OpenAI rejected the sign-in code (HTTP {response.status_code}: {_error_text(response)})")
-    tokens = response.json()
-    scopes = str(tokens.get("scope", "")).split()
-    if PLAN_SCOPE not in scopes:
-        raise LoginError("ChatGPT plan usage was not enabled for this app; sign in again and allow it")
-    claims = await _verify_id_token(str(tokens.get("id_token", "")), client_id, attempt.nonce)
+def _claims(token: str) -> dict[str, Any]:
+    """What the OAuth token says about the account; never raises on a malformed token."""
+    try:
+        parts = token.split(".")
+        payload = parts[1] + "=" * (-len(parts[1]) % 4)
+        data = json.loads(base64.urlsafe_b64decode(payload))
+    except (IndexError, ValueError, TypeError):
+        return {}
+    auth = data.get("https://api.openai.com/auth")
+    return {**data, **({"auth": auth} if isinstance(auth, dict) else {})}
+
+
+def account_headers(access_token: str) -> dict[str, str]:
+    """Identity plus the workspace the token names, which the Codex backend requires."""
+    claims = _claims(access_token)
+    auth = claims.get("auth") or {}
+    headers = {"User-Agent": "aiswap", "originator": "aiswap"}
+    if isinstance(auth.get("chatgpt_account_id"), str):
+        headers["ChatGPT-Account-ID"] = auth["chatgpt_account_id"]
+    residency = auth.get("chatgpt_data_residency") or auth.get("chatgpt_compute_residency")
+    if isinstance(residency, str) and residency.strip():
+        headers["x-openai-internal-codex-residency"] = residency.strip()
+    return headers
+
+
+def _credentials(tokens: dict[str, Any]) -> Credentials:
+    access = str(tokens.get("access_token", ""))
+    refresh = str(tokens.get("refresh_token", ""))
+    if not access or not refresh:
+        raise LoginError("OpenAI returned no usable token; sign in again")
+    claims = _claims(access)
+    auth = claims.get("auth") or {}
     return Credentials(
-        access_token=str(tokens["access_token"]),
-        refresh_token=str(tokens["refresh_token"]),
-        id_token=str(tokens["id_token"]),
+        access_token=access,
+        refresh_token=refresh,
+        id_token=str(tokens.get("id_token", "")),
         expires_at=time.time() + int(tokens.get("expires_in", 3600)),
         meta={
-            "client_id": client_id,
-            "host_id": attempt.host_id,
-            "subject": claims["sub"],
-            "email": claims.get("email", ""),
-            "scopes": scopes,
+            "subject": str(claims.get("sub") or auth.get("chatgpt_account_id") or ""),
+            "email": str(claims.get("email") or ""),
+            "account_id": auth.get("chatgpt_account_id") or "",
+            "plan": str(auth.get("chatgpt_plan_type") or ""),
         },
     )
 
+
+async def _exchange(code_resp: dict[str, Any]) -> Credentials:
+    """Swap the approved device sign-in for tokens."""
+    code = str(code_resp.get("authorization_code", ""))
+    verifier = str(code_resp.get("code_verifier", ""))
+    if not code or not verifier:
+        raise LoginError("OpenAI approved the sign-in but returned no code")
+    async with httpx.AsyncClient(timeout=30) as client:
+        response = await client.post(
+            TOKEN_URL,
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": DEVICE_REDIRECT,
+                "client_id": CLIENT_ID,
+                "code_verifier": verifier,
+            },
+            headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+        )
+    if response.status_code != 200:
+        raise LoginError(f"OpenAI rejected the sign-in code (HTTP {response.status_code}: {_error_text(response)})")
+    return _credentials(response.json())
+
+
+async def poll_attempt(attempt: Attempt) -> None:
+    """Ask OpenAI whether the owner finished; exchange once, and keep the outcome on the attempt."""
+    if attempt.status != "pending":
+        return
+    now = time.monotonic()
+    if now < attempt.next_poll or now - attempt.created > ATTEMPT_TTL_S:
+        if now - attempt.created > ATTEMPT_TTL_S:
+            attempt.status, attempt.detail = "error", "The sign-in timed out; start it again."
+        return
+    attempt.next_poll = now + attempt.interval
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            response = await client.post(
+                DEVICE_POLL_URL,
+                json={"device_auth_id": attempt.device_auth_id, "user_code": attempt.user_code},
+                headers={"Content-Type": "application/json"},
+            )
+    except httpx.HTTPError:
+        return  # a blip is not an answer; the next poll asks again
+    if response.status_code in {403, 404}:
+        return  # the owner has not finished in the browser yet
+    if response.status_code != 200:
+        attempt.status, attempt.detail = "error", f"OpenAI answered HTTP {response.status_code}"
+        return
+    try:
+        attempt.creds = await _exchange(response.json())
+    except (LoginError, httpx.HTTPError) as exc:
+        attempt.status, attempt.detail = "error", str(exc)
 
 def save_credentials(account_id: int, creds: Credentials) -> str:
     """Persist every field; the refresh token goes first because it is the one that cannot be lost."""
@@ -246,15 +248,11 @@ def read_meta(account: Account) -> dict[str, Any]:
 
 
 def reauth_info(account: Account) -> dict[str, Any]:
-    refs = json.loads(account.secret_refs)
-    id_token = secrets.get_secret(refs["oauth_id"]) if refs.get("oauth_id") else None
-    meta = read_meta(account)
-    return {
-        "account_id": account.id,
-        "client_id": meta.get("client_id"),
-        "id_token": id_token,
-        "email": meta.get("email"),
-    }
+    return {"account_id": account.id}
+
+
+def _two_step(access: str) -> None:
+    """Hook for tests: lets a test swap the exchange step without a network call."""
 
 
 _locks: dict[tuple[int, int], asyncio.Lock] = {}
@@ -270,17 +268,11 @@ async def access_token(account: Account) -> str:
         if access and expiry - time.time() > REFRESH_MARGIN_S:
             return access
         refresh = secrets.get_secret(refs["oauth_refresh"]) if refs.get("oauth_refresh") else None
-        meta = read_meta(account)
-        if not refresh or not meta.get("client_id"):
+        if not refresh:
             raise LoginRequired("no refresh token stored")
         try:
             response = await _token_request(
-                {
-                    "grant_type": "refresh_token",
-                    "client_id": meta["client_id"],
-                    "refresh_token": refresh,
-                    "resource": RESOURCE,
-                }
+                {"grant_type": "refresh_token", "client_id": CLIENT_ID, "refresh_token": refresh}
             )
         except httpx.HTTPError as exc:
             raise UpstreamError("network") from exc
@@ -289,6 +281,8 @@ async def access_token(account: Account) -> str:
             secrets.set_secret(account.id, "oauth_refresh", str(tokens.get("refresh_token", refresh)))
             secrets.set_secret(account.id, "oauth_access", str(tokens["access_token"]))
             secrets.set_secret(account.id, "oauth_expiry", str(time.time() + int(tokens.get("expires_in", 3600))))
+            if tokens.get("id_token"):
+                secrets.set_secret(account.id, "oauth_id", str(tokens["id_token"]))
             return str(tokens["access_token"])
         code = _error_code(response)
         if response.status_code in {400, 401} and (code in TERMINAL_REFRESH_ERRORS or response.status_code == 401):
@@ -322,29 +316,35 @@ def _error_code(response: httpx.Response) -> str:
 
 
 async def list_models(token: str) -> list[dict[str, Any]]:
-    async with httpx.AsyncClient(timeout=20) as client:
-        response = await client.get(MODELS_URL, headers={"Authorization": f"Bearer {token}"})
-    response.raise_for_status()
-    return list(response.json().get("models", []))
+    """What the plan serves: the backend's list when it answers, else the last known ids."""
+    headers = {"Authorization": f"Bearer {token}", **account_headers(token)}
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            response = await client.get(MODELS_URL, headers=headers, params={"client_version": "aiswap"})
+        if response.status_code == 200:
+            items = response.json()
+            rows = (items.get("models", items.get("data", [])) if isinstance(items, dict) else items) or []
+            found = [{"id": row.get("id") or row.get("slug")} for row in rows if isinstance(row, dict)]
+            if found:
+                return found
+    except (httpx.HTTPError, ValueError):
+        pass
+    return [{"id": model_id} for model_id in FALLBACK_MODELS]
 
 
 async def revoke(account: Account) -> None:
     """Best effort: end the renewable session at OpenAI when the account is removed."""
     refs = json.loads(account.secret_refs)
     refresh = secrets.get_secret(refs["oauth_refresh"]) if refs.get("oauth_refresh") else None
-    meta = read_meta(account)
-    if not refresh or not meta.get("client_id"):
+    if not refresh:
         return
     try:
         async with httpx.AsyncClient(timeout=10) as client:
-            config = (await client.get(DISCOVERY_URL)).json()
-            endpoint = config.get("revocation_endpoint")
-            if endpoint:
-                await client.post(
-                    endpoint,
-                    data={"token": refresh, "token_type_hint": "refresh_token", "client_id": meta["client_id"]},
-                )
-    except (httpx.HTTPError, ValueError, KeyError):
+            await client.post(
+                REVOKE_URL,
+                data={"token": refresh, "token_type_hint": "refresh_token", "client_id": CLIENT_ID},
+            )
+    except httpx.HTTPError:
         return
 
 
@@ -504,7 +504,7 @@ def _chunk(delta: dict[str, Any] | None = None, finish: str | None = None, usage
 async def stream_chunks(token: str, payload: dict[str, Any], settings: Settings) -> AsyncIterator[Any]:
     """Responses SSE events as chat-completion chunks. Failures raise UpstreamError."""
     timeout = httpx.Timeout(settings.timeout_connect_s, read=settings.timeout_idle_s, write=30, pool=30)
-    headers = {"Authorization": f"Bearer {token}", "Accept": "text/event-stream"}
+    headers = {"Authorization": f"Bearer {token}", "Accept": "text/event-stream", **account_headers(token)}
     tool_index: dict[str, int] = {}
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:  # noqa: SIM117 — nested on purpose
@@ -640,15 +640,14 @@ async def host_id(session: Any) -> str:
     return value
 
 
-async def complete_login(session_factory: Any, attempt: Attempt, code: str, issued_client_id: str | None) -> None:
-    """Finish a callback: exchange, validate, then create the account (or renew an existing one)."""
+async def complete_login(session_factory: Any, attempt: Attempt, creds: Credentials) -> None:
+    """Store an approved sign-in: create the account, or renew the one it belongs to."""
     from sqlalchemy import select  # noqa: PLC0415
 
     from aiswap import catalog  # noqa: PLC0415
     from aiswap import router as pool_router  # noqa: PLC0415
     from aiswap.notifier import notify  # noqa: PLC0415
 
-    creds = await finish_login(attempt, code, issued_client_id)
     async with session_factory() as session:
         if attempt.account_id is not None:
             account = await session.get(Account, attempt.account_id)

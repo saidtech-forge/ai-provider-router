@@ -247,7 +247,9 @@ class ChatGPTLoginIn(BaseModel):
 
 @router.post("/subscriptions/chatgpt/login", response_model=None)
 async def chatgpt_login(request: Request, body: ChatGPTLoginIn) -> dict[str, Any] | JSONResponse:
-    """Start a ChatGPT sign-in; the owner opens `authorize_url` and approves in the browser."""
+    """Start a ChatGPT sign-in: OpenAI shows a code, the owner enters it, the gateway polls."""
+    import httpx  # noqa: PLC0415
+
     state = _state(request)
     reauth = None
     async with state.session_factory() as session:
@@ -256,18 +258,32 @@ async def chatgpt_login(request: Request, body: ChatGPTLoginIn) -> dict[str, Any
             if account is None or not engine_mod.uses_chatgpt(account):
                 return JSONResponse({"detail": "not a ChatGPT account"}, status_code=404)
             reauth = chatgpt.reauth_info(account)
-        host = await chatgpt.host_id(session)
-        await session.commit()
-    redirect = f"http://127.0.0.1:{request.url.port or state.settings.port}/auth/callback"
-    attempt, url = chatgpt.start_attempt(redirect, host, reauth)
-    return {"attempt_id": attempt.id, "authorize_url": url}
+    try:
+        attempt, url = await chatgpt.start_attempt(reauth)
+    except (chatgpt.LoginError, httpx.HTTPError) as exc:
+        return JSONResponse({"detail": str(exc)}, status_code=502)
+    return {
+        "attempt_id": attempt.id,
+        "authorize_url": url,
+        "user_code": attempt.user_code,
+        "interval": attempt.interval,
+    }
 
 
 @router.get("/subscriptions/chatgpt/login/{attempt_id}", response_model=None)
-async def chatgpt_login_status(attempt_id: str) -> dict[str, Any] | JSONResponse:
+async def chatgpt_login_status(request: Request, attempt_id: str) -> dict[str, Any] | JSONResponse:
+    import httpx  # noqa: PLC0415
+
     attempt = chatgpt.ATTEMPTS.get(attempt_id)
     if attempt is None:
         return JSONResponse({"detail": "unknown or expired sign-in"}, status_code=404)
+    await chatgpt.poll_attempt(attempt)
+    if attempt.creds is not None:
+        try:
+            await chatgpt.complete_login(_state(request).session_factory, attempt, attempt.creds)
+        except (chatgpt.LoginError, httpx.HTTPError) as exc:
+            attempt.status, attempt.detail = "error", str(exc)
+        attempt.creds = None
     return {"status": attempt.status, "detail": attempt.detail, "label": attempt.label}
 
 
@@ -460,6 +476,15 @@ NO_CREDENTIAL = "no credential stored"
 async def _provider_check(account: Account) -> tuple[bool, str]:
     """Reachability check for any account; 401/403 means the credential was rejected."""
     import httpx  # noqa: PLC0415
+
+    if engine_mod.uses_chatgpt(account):
+        try:
+            await chatgpt.access_token(account)  # renews if needed, and proves the sign-in still works
+        except chatgpt.LoginRequired as exc:
+            return False, f"sign in again ({exc})"
+        except Exception as exc:  # noqa: BLE001 - a broken renewal is a failed check, not a crash
+            return False, f"check failed ({type(exc).__name__})"
+        return True, "ChatGPT plan sign-in renewed"
 
     if engine_mod.uses_claude_cli(account):
         from aiswap import claude_cli  # noqa: PLC0415

@@ -55,7 +55,7 @@ export const handlers = [
   http.post('*/api/subscriptions/chatgpt/login', async ({ request }) => {
     const body = (await request.json()) as { account_id?: number }
     ;(window.__logins ??= []).push(body)
-    return ok({ attempt_id: 'attempt-1', authorize_url: 'about:blank' })
+    return ok({ attempt_id: 'attempt-1', authorize_url: 'about:blank', user_code: 'CODE-1' })
   }),
 
   http.post('*/api/subscriptions/claude/check', () => {

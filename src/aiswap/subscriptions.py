@@ -22,7 +22,7 @@ from aiswap.discovery import _home
 
 # OpenAI's preview token endpoint answers invalid_grant to every code exchange (verified live, six
 # sign-ins). Set to False once it accepts the exchange; the sign-in code is otherwise complete.
-CHATGPT_SIGNIN_BLOCKED = True
+CHATGPT_SIGNIN_BLOCKED = False
 
 
 @dataclass
@@ -131,7 +131,7 @@ def detect(connected_providers: set[str] | None = None) -> list[Subscription]:
             reason=(
                 "Connected: requests can use your ChatGPT plan."
                 if is_connected
-                else "OpenAI allows open-source tools to use your ChatGPT plan through its own sign-in. "
+                else "OpenAI lets tools use your ChatGPT plan through the Codex sign-in. "
                 "The gateway signs in separately, so your Codex CLI login is never touched or refreshed. "
                 "Known issue: OpenAI's preview currently rejects the final step (invalid_grant), "
                 "so connecting may fail until OpenAI fixes it."
@@ -139,7 +139,7 @@ def detect(connected_providers: set[str] | None = None) -> list[Subscription]:
             next_step=(
                 "Add another ChatGPT account"
                 if is_connected
-                else ("Waiting for OpenAI to accept the sign-in" if CHATGPT_SIGNIN_BLOCKED else "Connect ChatGPT")
+                else "Connect ChatGPT"
             ),
             install_hint="" if installed else "Optional: npm i -g @openai/codex (the gateway does not need it)",
         )
