@@ -104,6 +104,7 @@ aiswap clients                                            # snippet per tool, wi
 aiswap export backup.json                                 # keys are never in the file
 aiswap update --check                                     # newer provider engine?
 aiswap doctor                                             # one-screen diagnostics
+# tray menu: pause/resume, per-account on/off, check for updates, open dashboard, quit
 ```
 
 Dashboard pages: **Status, Accounts, Models, Pools, Model groups, Usage, Notifications, Clients,

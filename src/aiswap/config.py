@@ -27,9 +27,10 @@ DEFAULTS: dict[str, Any] = {
     "cache_ttl_1h": True,  # Anthropic keys keep the prompt cache an hour, not five minutes (writes cost 2x, not 1.25x)
     "reuse_minutes": 10,  # an identical tool-less request inside this window gets the earlier answer back; 0 = off
     "small_model": "",  # model for side tasks such as titles and summaries; empty = the cheapest flat-rate one
+    "paused": False,  # the owner paused the proxy from the tray; requests are refused until resumed
 }
 
-BOOL_SETTINGS = ("plan_web_tools", "cache_ttl_1h")
+BOOL_SETTINGS = ("plan_web_tools", "cache_ttl_1h", "paused")
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,7 @@ class Settings:
     cache_ttl_1h: bool = DEFAULTS["cache_ttl_1h"]
     reuse_minutes: int = DEFAULTS["reuse_minutes"]
     small_model: str = DEFAULTS["small_model"]
+    paused: bool = DEFAULTS["paused"]
 
     @staticmethod
     def _coerce(key: str, value: Any) -> Any:  # type: ignore[misc]  # noqa: PLR0911

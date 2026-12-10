@@ -92,4 +92,4 @@ Parallel: T002 dashboard scaffold agent can run in a worktree during Phase 2; T0
 
 ## MVP strategy
 
-US1+US2+US3 = swappable core (today's must). US4 dashboard = control tower. US5/US6 complete the appliance. OAuth spike stays honestly deferred (R5).
+US1+US2+US3 = swappable core. US4 dashboard = control tower. US5/US6 appliance. Subscription logins shipped for Claude plans (CLI relay) and ChatGPT plans (Codex device sign-in); Gemini stays unsupported by its provider's terms.

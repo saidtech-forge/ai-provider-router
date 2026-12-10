@@ -38,6 +38,8 @@ async def preflight(request: Request, payload: dict[str, Any], errors: ProtocolE
 @router.post("/chat/completions")
 async def chat_completions(request: Request) -> Any:
     runner, errors, _state = runner_for(request, "openai")
+    if request.app.state.gateway.settings.paused:
+        return errors.paused()
     payload = await request.json()
     hit = await runner.reusable(payload) if reuse_allowed(request) else None
     if hit is not None:
@@ -55,6 +57,8 @@ async def chat_completions(request: Request) -> Any:
 @router.post("/completions")
 async def completions(request: Request) -> Any:
     runner, errors, _state = runner_for(request, "openai")
+    if request.app.state.gateway.settings.paused:
+        return errors.paused()
     payload = await request.json()
     if payload.get("stream"):
         return errors.bad_request("streaming /v1/completions is not supported; use /v1/chat/completions")

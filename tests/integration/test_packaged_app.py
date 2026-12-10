@@ -230,3 +230,40 @@ def test_autostart_on_macos_and_linux(tmp_path, monkeypatch, platform, target, e
     assert "autostart removed" in servicectl.uninstall()
     assert not file.exists()
     assert ran  # enable and disable were attempted
+
+
+async def test_a_paused_gateway_refuses_work_in_both_protocol_shapes(app_client, session, mock_server):
+    from dataclasses import replace
+
+    from tests.conftest import seed_account
+
+    client, sm = app_client
+    await seed_account(session, mock_server, "acc", "key-ok", 1, group=None)
+    await session.commit()
+    await client.post("/api/catalog/refresh")
+    gateway = client._transport.app.state.gateway  # noqa: SLF001 - the app under test
+    gateway.settings = replace(gateway.settings, paused=True)
+
+    paused = await client.post("/v1/chat/completions", json={"model": "mock-ok", "messages": []})
+    assert paused.status_code == 503 and "paused" in paused.text
+    anthropic = await client.post("/v1/messages", json={"model": "mock-ok", "max_tokens": 5, "messages": []})
+    assert anthropic.status_code == 503 and "paused" in anthropic.text
+
+
+def test_the_tray_pause_switch_persists_and_reloads(database):
+    from aiswap import tray
+    from aiswap.config import Settings
+
+    class State:
+        session_factory = database
+
+    state = State()
+    state.settings = Settings()
+    tray.set_paused(state, True)
+    assert state.settings.paused is True
+    async def loaded() -> bool:
+        async with database() as session:
+            return (await Settings.load(session)).paused
+    assert asyncio.run(loaded()) is True
+    tray.set_paused(state, False)
+    assert state.settings.paused is False

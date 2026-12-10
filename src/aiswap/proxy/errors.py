@@ -77,6 +77,14 @@ class ProtocolErrors:
             else anthropic_error(429, "rate_limit_error", message)
         )
 
+    def paused(self) -> JSONResponse:
+        message = "aiswap: paused by the owner; resume from the tray"
+        return (
+            openai_error(503, message, "server_error")
+            if self.protocol == "openai"
+            else anthropic_error(503, "api_error", message)
+        )
+
     def chain_exhausted(self, chain: list[str], reasons: list[str]) -> JSONResponse:
         detail = "; ".join(reasons) or ", ".join(chain)
         if reasons and all("error:NotFound" in reason for reason in reasons):

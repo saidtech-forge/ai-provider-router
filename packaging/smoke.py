@@ -27,7 +27,13 @@ KEEP = ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "COMSPEC", "PATHEXT", "US
         "PROCESSOR_ARCHITECTURE", "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH", "PSMODULEPATH")
 env = {key: value for key, value in os.environ.items() if key.upper() in KEEP}
 # The programs below are fixed paths inside the build; the environment carries no arguments.  # nosemgrep
-env |= {"AISWAP_DB": str(work / "smoke.db"), "WIN_PD_OVERRIDE_LOCAL_APPDATA": str(work / "local")}
+env |= {
+    "AISWAP_DB": str(work / "smoke.db"),
+    "WIN_PD_OVERRIDE_LOCAL_APPDATA": str(work / "local"),
+}
+for key in ("AISWAP_KEYRING_SERVICE", "AISWAP_KEYRING_BACKEND"):  # test isolation knobs, not secrets
+    if os.environ.get(key):
+        env[key] = os.environ[key]
 
 with socket.socket() as probe:
     assert probe.connect_ex(("127.0.0.1", port)) != 0, f"port {port} busy"

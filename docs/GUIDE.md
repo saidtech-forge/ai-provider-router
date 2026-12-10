@@ -250,6 +250,13 @@ token now point at the router. Restore the project (Clients -> restore original,
 `aiswap configure claude-code --project <folder> --rollback`) to use them; run the routed
 session in projects that do not need them.
 
+### Tray controls
+The tray menu holds the gateway's quick switches (FR-017): **Pause proxy** / **Resume proxy**
+(paused requests get a clear 503 in both OpenAI and Anthropic shapes; the port keeps
+listening), **Accounts** with a tick per account (untick disables at once; ticking runs the same
+check as the dashboard before the account returns), **Check for updates** (the same report as
+`aiswap update --check`), **Open dashboard** and **Quit**.
+
 ## 6. Run it
 
 ```powershell
