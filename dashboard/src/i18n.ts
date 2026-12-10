@@ -3,7 +3,7 @@ import type { Locale } from './types'
 
 export const en = {
   'app.name': 'aiswap',
-  'app.tagline': 'provider swap gateway',
+  'app.tagline': 'AI provider auto swap',
 
   'nav.status': 'Status',
   'nav.accounts': 'Accounts',
@@ -291,7 +291,7 @@ export type MsgKey = keyof typeof en
 
 export const ar: Record<MsgKey, string> = {
   'app.name': 'aiswap',
-  'app.tagline': 'بوابة تبديل المزوّدين',
+  'app.tagline': 'تبديل المزوّدين تلقائيًا',
 
   'nav.status': 'الحالة',
   'nav.accounts': 'الحسابات',

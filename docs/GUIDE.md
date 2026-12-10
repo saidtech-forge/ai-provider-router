@@ -1,4 +1,4 @@
-# aiswap — User Guide / دليل الاستخدام
+# AI Provider Router (aiswap) — User Guide / دليل الاستخدام
 
 One local endpoint in front of **all** your AI accounts. You pick the model once, mark your
 preferred account, and the gateway walks your account list automatically — swapping on rate

@@ -10,17 +10,17 @@
 
 [Setup]
 AppId={{7E0B5C2A-9C1D-4B7E-9C53-2B8F6A41D7E9}
-AppName=aiswap
+AppName=AI Provider Router
 AppVersion={#AppVersion}
 AppPublisher=aiswap
 DefaultDirName={localappdata}\Programs\aiswap
-DefaultGroupName=aiswap
+DefaultGroupName=AI Provider Router
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist
-OutputBaseFilename=aiswap-setup-{#AppVersion}
+OutputBaseFilename=ai-provider-router-setup-{#AppVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -40,8 +40,8 @@ Type: filesandordirs; Name: "{app}\_internal"
 Source: "{#AppFiles}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 
 [Icons]
-Name: "{group}\aiswap"; Filename: "{app}\aiswapw.exe"; Parameters: "tray"
-Name: "{group}\aiswap setup"; Filename: "{cmd}"; Parameters: "/k """"{app}\aiswap.exe"" init"""
+Name: "{group}\AI Provider Router"; Filename: "{app}\aiswapw.exe"; Parameters: "tray"
+Name: "{group}\AI Provider Router setup"; Filename: "{cmd}"; Parameters: "/k """"{app}\aiswap.exe"" init"""
 
 [Registry]
 Root: HKCU; Subkey: "{#RunKey}"; ValueType: string; ValueName: "aiswap"; ValueData: """{app}\aiswapw.exe"" tray"; Tasks: autostart

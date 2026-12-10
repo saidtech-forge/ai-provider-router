@@ -1,6 +1,6 @@
-# aiswap
+# AI Provider Router
 
-Local AI provider swap gateway — one endpoint, all your AI accounts.
+**AI provider auto swap**: one local endpoint for all your AI accounts. The command, package and data paths stay `aiswap`.
 
 Point any AI tool (coding agents, editor extensions, scripts, chat clients) at one local
 address; requests route down your preferred account order per model, fail over automatically

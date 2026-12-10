@@ -33,7 +33,7 @@ export function Layout({ children }: { children: ReactNode }) {
     <div className="flex min-h-screen flex-col md:flex-row">
       <aside className="flex shrink-0 flex-col border-edge bg-panel md:w-56 md:border-e">
         <div className="border-b border-edge px-4 py-4">
-          <div className="text-base font-bold tracking-widest text-green">aiswap</div>
+          <div className="text-base font-bold tracking-widest text-green">AI Provider Router</div>
           <div className="text-[11px] text-dim">{t('app.tagline')}</div>
           <div className="mt-2 flex items-center gap-2 text-[11px]">
             <span
