@@ -16,11 +16,23 @@ from sqlalchemy import delete, func, select
 
 from aiswap import backup, secrets
 from aiswap import db as aiswap_db
+from aiswap import groups as groups_module
 from aiswap import update as updater
 from aiswap.audit import audit
 from aiswap.catalog import rename_account
 from aiswap.config import Settings, set_setting
-from aiswap.models import Account, AccountQuota, Cooldown, Notification, PoolEntry, UsageEvent, iso_now
+from aiswap.models import (
+    Account,
+    AccountQuota,
+    Cooldown,
+    ModelGroup,
+    ModelGroupAlias,
+    ModelGroupEntry,
+    Notification,
+    PoolEntry,
+    UsageEvent,
+    iso_now,
+)
 from aiswap.notifier import list_notifications, mark_read
 from aiswap.proxy.app import create_app
 from aiswap.proxy.context import AppState, ensure_token
@@ -587,6 +599,128 @@ def notifications_read(
             return len(chosen)
 
     console.print(f"marked {asyncio.run(_read())} as read")
+
+
+groups_app = typer.Typer(
+    help="one model served by several accounts, in your explicit order", no_args_is_help=True
+)
+app.add_typer(groups_app, name="groups")
+
+
+def _parse_order(order: str) -> list[tuple[str, str]]:
+    """`label:model,label:model`; a bare label keeps the model it already lists under that name."""
+    pairs = []
+    for piece in (part.strip() for part in order.split(",")):
+        if not piece:
+            continue
+        label, _, model = piece.partition(":")
+        if not label.strip():
+            raise typer.BadParameter(f"missing an account label in '{piece}'", param_hint="--order")
+        if not model.strip():
+            raise typer.BadParameter(f"give label:model for '{label}'", param_hint="--order")
+        pairs.append((label.strip(), model.strip()))
+    if not pairs:
+        raise typer.BadParameter("give at least one label:model", param_hint="--order")
+    return pairs
+
+
+@groups_app.command("set")
+def groups_set(
+    name: str,
+    order: str = typer.Option(..., help="label:model,label:model in the order to try them"),
+    aliases: str = typer.Option("", help="comma-separated other names that reach this group"),
+) -> None:
+    """Create or replace a model group; its order replaces any pin under the same names."""
+    pairs = _parse_order(order)
+    model_names = [model for _label, model in pairs if model]
+    given = [alias.strip() for alias in aliases.split(",") if alias.strip()]
+
+    async def _set() -> int:
+        from aiswap.audit import audit  # noqa: PLC0415
+
+        async with _sessionmaker()() as session:
+            labels = {a.label: a for a in (await session.execute(select(Account))).scalars().all()}
+            unknown = [label for label, _model in pairs if label not in labels]
+            if unknown:
+                errors.print(f"unknown accounts: {unknown}", markup=False)
+                return 1
+            entries = [(labels[label].id, model or name) for label, model in pairs]
+            ok, error = await groups_module.apply(session, name, given or model_names, entries)
+            if not ok:
+                errors.print(error, markup=False)
+                return 2
+            await audit(session, "cli", "groups.set", f"group:{name}", f"{len(entries)} entries")
+            await session.commit()
+        console.print(f"group '{name}' = {' -> '.join(label for label, _model in pairs)}", markup=False)
+        return 0
+
+    raise typer.Exit(asyncio.run(_set()))
+
+
+@groups_app.command("list")
+def groups_list(as_json: bool = typer.Option(False, "--json")) -> None:
+    async def _list() -> list[dict[str, Any]]:
+        async with _sessionmaker()() as session:
+            labels = {a.id: a.label for a in (await session.execute(select(Account))).scalars().all()}
+            aliases = await groups_module.aliases_of(session)
+            return [
+                groups_module.view(
+                    group.name, aliases.get(group.name, []), await groups_module.entries_of(session, group.name), labels
+                )
+                for group in (await session.execute(select(ModelGroup).order_by(ModelGroup.name))).scalars().all()
+            ]
+
+    rows = asyncio.run(_list())
+    if as_json:
+        console.print_json(json.dumps(rows))
+        return
+    for row in rows:
+        order = " -> ".join(f"{entry['account_label']}:{entry['model_id']}" for entry in row["entries"])
+        alias = f"  (also: {', '.join(row['aliases'])})" if row["aliases"] else ""
+        console.print(f"{row['name']} = {order}{alias}", markup=False)
+
+
+@groups_app.command("remove")
+def groups_remove(name: str) -> None:
+    async def _remove() -> int:
+        from aiswap.audit import audit  # noqa: PLC0415
+
+        async with _sessionmaker()() as session:
+            if not await groups_module.exists(session, name):
+                errors.print(f"no group '{name}'", markup=False)
+                return 1
+            await session.execute(delete(ModelGroupAlias).where(ModelGroupAlias.group_name == name))
+            await session.execute(delete(ModelGroupEntry).where(ModelGroupEntry.group_name == name))
+            await session.execute(delete(ModelGroup).where(ModelGroup.name == name))
+            await audit(session, "cli", "groups.remove", f"group:{name}")
+            await session.commit()
+        console.print(f"removed group '{name}'", markup=False)
+        return 0
+
+    raise typer.Exit(asyncio.run(_remove()))
+
+
+@groups_app.command("suggest")
+def groups_suggest(as_json: bool = typer.Option(False, "--json")) -> None:
+    """Names the same model is listed under by two or more accounts; approve with `groups set`."""
+
+    async def _suggest() -> list[dict[str, Any]]:
+        async with _sessionmaker()() as session:
+            return await groups_module.suggestions(session)
+
+    offers = asyncio.run(_suggest())
+    if as_json:
+        console.print_json(json.dumps(offers))
+        return
+    if not offers:
+        console.print("nothing to suggest")
+    for offer in offers:
+        order = ",".join(f"{entry['account_label']}:{entry['model_id']}" for entry in offer["entries"])
+        flag_aliases = ",".join(offer["aliases"])
+        console.print(
+            f"{offer['name']}: aiswap groups set {offer['name']} --order {order} --aliases {flag_aliases}",
+            markup=False,
+        )
 
 
 caps_app = typer.Typer(help="spend and request caps per account", no_args_is_help=True)

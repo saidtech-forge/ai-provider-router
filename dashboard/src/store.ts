@@ -7,6 +7,7 @@ export type PageId =
   | 'accounts'
   | 'catalog'
   | 'pools'
+  | 'groups'
   | 'usage'
   | 'notifications'
   | 'clients'
@@ -24,6 +25,7 @@ const pageIds: PageId[] = [
   'accounts',
   'catalog',
   'pools',
+  'groups',
   'usage',
   'notifications',
   'clients',

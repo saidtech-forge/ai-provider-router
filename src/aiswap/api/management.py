@@ -9,9 +9,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
-from aiswap import backup, catalog, chatgpt, ledger, secrets
+from aiswap import backup, catalog, chatgpt, groups, ledger, secrets
 from aiswap import cooldown as cooldown_mod
 from aiswap import engine as engine_mod
 from aiswap import router as pool_router
@@ -24,6 +24,9 @@ from aiswap.models import (
     CatalogEntry,
     CatalogSync,
     Cooldown,
+    ModelGroup,
+    ModelGroupAlias,
+    ModelGroupEntry,
     PoolEntry,
     UsageEvent,
 )
@@ -1032,3 +1035,63 @@ async def import_data(request: Request, body: dict[str, Any]) -> dict[str, Any] 
         await audit(session, "dashboard", "config.import", "config")
         await session.commit()
     return {"imported": True}
+
+
+class GroupEntryIn(BaseModel):
+    account_id: int
+    model_id: str
+
+
+class GroupIn(BaseModel):
+    name: str
+    aliases: list[str] = []
+    entries: list[GroupEntryIn] = []
+
+
+@router.get("/groups")
+async def list_groups(request: Request) -> list[dict[str, Any]]:
+    async with _state(request).session_factory() as session:
+        labels = {a.id: a.label for a in (await session.execute(select(Account))).scalars().all()}
+        aliases = await groups.aliases_of(session)
+        found = []
+        for group in (await session.execute(select(ModelGroup).order_by(ModelGroup.name))).scalars().all():
+            rows = await groups.entries_of(session, group.name)
+            found.append(groups.view(group.name, aliases.get(group.name, []), rows, labels))
+    return found
+
+
+@router.put("/groups", response_model=None)
+async def set_group(request: Request, body: GroupIn) -> dict[str, Any] | JSONResponse:
+    """Create or replace a model group: the explicit order, each account's own model name, its aliases."""
+    async with _state(request).session_factory() as session:
+        ok, error = await groups.apply(
+            session, body.name, body.aliases, [(entry.account_id, entry.model_id) for entry in body.entries]
+        )
+        if not ok:
+            status = 409 if error.startswith("already served") else 422
+            return JSONResponse({"detail": error}, status_code=status)
+        await audit(session, "dashboard", "groups.set", f"group:{body.name}", f"{len(body.entries)} entries")
+        await session.commit()
+        labels = {a.id: a.label for a in (await session.execute(select(Account))).scalars().all()}
+        rows = await groups.entries_of(session, body.name.strip())
+    return groups.view(body.name.strip(), body.aliases, rows, labels)
+
+
+@router.delete("/groups/{name}", response_model=None)
+async def delete_group(request: Request, name: str) -> dict[str, Any] | JSONResponse:
+    async with _state(request).session_factory() as session:
+        if not await groups.exists(session, name):
+            return JSONResponse({"detail": "not found"}, status_code=404)
+        await session.execute(delete(ModelGroupAlias).where(ModelGroupAlias.group_name == name))
+        await session.execute(delete(ModelGroupEntry).where(ModelGroupEntry.group_name == name))
+        await session.execute(delete(ModelGroup).where(ModelGroup.name == name))
+        await audit(session, "dashboard", "groups.remove", f"group:{name}")
+        await session.commit()
+    return {"deleted": name}
+
+
+@router.get("/groups/suggestions")
+async def group_suggestions(request: Request) -> list[dict[str, Any]]:
+    """Names that differ only by vendor prefix or separators, on two or more accounts (owner approves)."""
+    async with _state(request).session_factory() as session:
+        return await groups.suggestions(session)

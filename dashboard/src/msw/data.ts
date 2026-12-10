@@ -1,5 +1,7 @@
 import type {
   Account,
+  ModelGroup,
+  GroupSuggestion,
   Subscription,
   CatalogModel,
   DoctorResponse,
@@ -350,3 +352,22 @@ export const clients = {
     { app: 'Multica', status: 'partial', note: 'no custom base_url; requires wrapper' },
   ],
 }
+
+export const groups: ModelGroup[] = [
+  {
+    name: "openrouter-only",
+    aliases: ["acme/glm-5-openrouter"],
+    entries: [{ account_id: "acct-01", account_label: "openai-main", model_id: "acme/glm-5-openrouter", position: 1 }],
+  },
+]
+
+export const groupSuggestions: GroupSuggestion[] = [
+  {
+    name: "claude-opus-5-5",
+    aliases: ["anthropic/claude-opus-5.5"],
+    entries: [
+      { account_id: "acct-01", account_label: "openai-main", model_id: "anthropic/claude-opus-5.5" },
+      { account_id: "acct-02", account_label: "anthropic-work", model_id: "claude-opus-5-5" },
+    ],
+  },
+]

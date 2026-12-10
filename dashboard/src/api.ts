@@ -4,6 +4,8 @@ import type {
   CatalogModel,
   CliCheck,
   ClientsResponse,
+  GroupSuggestion,
+  ModelGroup,
   DoctorResponse,
   LoginStart,
   LoginStatus,
@@ -115,6 +117,14 @@ export const api = {
   verifyAccount: (id: string) =>
     request<{ ok: boolean; detail: string }>(`/api/accounts/${id}/verify`, { method: 'POST' }),
   pools: () => request<Pool[]>('/api/pools'),
+  groups: () => request<ModelGroup[]>('/api/groups'),
+  groupSuggestions: () => request<GroupSuggestion[]>('/api/groups/suggestions'),
+  saveGroup: (body: {
+    name: string
+    aliases: string[]
+    entries: { account_id: number | string; model_id: string }[]
+  }) => request<ModelGroup>('/api/groups', { method: 'PUT', body: json(body) }),
+  deleteGroup: (name: string) => request<void>(`/api/groups/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   putPool: (
     group: string,
     entries: { account_id: string; position: number; preferred: boolean }[],

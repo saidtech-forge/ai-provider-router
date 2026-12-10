@@ -47,6 +47,8 @@ management:
 uv run aiswap accounts add|list|edit|enable|disable|remove|verify
 uv run aiswap pools set <model> --order acc-a,acc-b     # optional: pin an order for one model
 uv run aiswap pools test <model>                        # check each account that would serve it
+uv run aiswap groups suggest                            # same model under several provider names
+uv run aiswap groups set <name> --order a:model,b:model --aliases other-name
 uv run aiswap usage show     # this month: requests, tokens, recent swaps (costs are list-price estimates)
 uv run aiswap update --check   # is a newer provider engine available?
 uv run aiswap notifications list --unread

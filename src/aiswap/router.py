@@ -11,7 +11,16 @@ from aiswap import cooldown as cooldown_mod
 from aiswap import ledger
 from aiswap.catalog import catalog_key
 from aiswap.config import Settings
-from aiswap.models import Account, AccountQuota, CatalogEntry, Cooldown, PoolEntry
+from aiswap.models import (
+    Account,
+    AccountQuota,
+    CatalogEntry,
+    Cooldown,
+    ModelGroup,
+    ModelGroupAlias,
+    ModelGroupEntry,
+    PoolEntry,
+)
 from aiswap.notifier import cap_notification, notify, swap_notification
 
 # An account that was never verified is not routed until it is: a key found on the PC or typed in may be
@@ -43,19 +52,67 @@ async def expire_cooldowns(session: AsyncSession, now_mono: float | None = None)
                 account.state = "active"
 
 
-async def resolve_pool(session: AsyncSession, model: str) -> list[PoolEntry]:
-    """The owner's pinned pool for this model if one exists, else every account that can serve it."""
+class RouteEntry:
+    """One step of a chain: an account, the name it serves, and whether the owner pinned the order."""
+
+    def __init__(self, account_id: int, group_name: str, model_id: str | None = None, position: int = 0) -> None:
+        self.account_id = account_id
+        self.group_name = group_name
+        self.model_id = model_id  # what this account calls the model (model groups)
+        self.position = position
+
+    @classmethod
+    def from_pool(cls, entry: PoolEntry) -> RouteEntry:
+        return cls(entry.account_id, entry.group_name, None, entry.position)
+
+
+def group_name_for(text: str) -> str:
+    """Fold a provider's own spelling to one key: vendor/name, dots and underscores become dashes."""
+    value = text.strip().lower()
+    value = value.split("/")[-1]
+    value = value.replace(".", "-").replace("_", "-").replace(":", "-")
+    while "--" in value:
+        value = value.replace("--", "-")
+    return value.strip("-")
+
+
+async def model_group(session: AsyncSession, requested: str) -> str | None:
+    """The group that serves `requested`, by its name or any alias."""
+    if (await session.execute(select(ModelGroup.name).where(ModelGroup.name == requested))).first() is not None:
+        return requested
+    row = await session.get(ModelGroupAlias, requested)
+    return row.group_name if row is not None else None
+
+
+async def group_entries(session: AsyncSession, group: str) -> list[RouteEntry]:
+    rows = (
+        await session.execute(
+            select(ModelGroupEntry)
+            .where(ModelGroupEntry.group_name == group)
+            .order_by(ModelGroupEntry.position)
+        )
+    ).scalars().all()
+    return [RouteEntry(row.account_id, group, row.model_id, row.position) for row in rows]
+
+
+async def resolve_pool(session: AsyncSession, model: str) -> list[RouteEntry]:
+    """A model group first (it may replace a pin), then the pinned pool, then every account that lists it."""
+    group = await model_group(session, model)
+    if group is not None:
+        entries = await group_entries(session, group)
+        if entries:
+            return entries
     pinned = (
         await session.execute(
             select(PoolEntry).where(PoolEntry.group_name == model).order_by(PoolEntry.position)
         )
     ).scalars().all()
     if pinned:
-        return list(pinned)
+        return [RouteEntry.from_pool(entry) for entry in pinned]
     automatic = await auto_pool(session, model)
     if not automatic:
         raise NoPoolError(model)
-    return automatic
+    return [RouteEntry.from_pool(entry) for entry in automatic]
 
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -149,7 +206,7 @@ async def _cooldown_remaining(session: AsyncSession, account_id: int, now_mono: 
     return cooldown_mod.remaining_s(row.started_mono, row.duration_s, now_mono)
 
 
-async def waits_for_verification(session: AsyncSession, entries: list[PoolEntry]) -> bool:
+async def waits_for_verification(session: AsyncSession, entries: list[RouteEntry]) -> bool:
     """True when waiting will not help: an account here needs a check and none can come back on its own."""
     accounts = [await session.get(Account, entry.account_id) for entry in entries]
     # an account disabled by a cap returns when the cap's window rolls over (recover_capped)
@@ -163,7 +220,7 @@ async def waits_for_verification(session: AsyncSession, entries: list[PoolEntry]
 
 async def pick_account(
     session: AsyncSession,
-    entries: list[PoolEntry],
+    entries: list[RouteEntry],
     tried_ids: set[int],
     settings: Settings,
     now_mono: float | None = None,

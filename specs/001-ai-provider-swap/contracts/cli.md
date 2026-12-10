@@ -9,6 +9,7 @@ Typer + Rich. the CLI prints English (no `--locale` flag yet); errors to stderr,
 | `aiswap tray` | Tray icon + embedded serve |
 | `aiswap service install` / `uninstall [--purge-keys]` | Autostart register/remove (R7); purge wipes keyring entries (AC-27) |
 | `aiswap accounts add|list|edit|enable|disable|remove|verify` | Account CRUD (AC-2); add prompts for key (hidden input) → keyring |
+| `aiswap groups list|set|remove|suggest` | One model across providers: `<name> --order label:model,label:model --aliases a,b` (AC-24/AC-3 style; the order replaces a pin under those names) |
 | `aiswap pools list|set|remove|test` | `set <group> --order a,b,c --preferred a` (AC-3); `test` walks chain |
 | `aiswap usage show [--month|--day] [--group] [--account] [--client] [--json]` | Aggregates (AC-9); prints recent swap notices (AC-25) |
 | `aiswap caps list` | Every cap with its account (AC-8) |

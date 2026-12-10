@@ -222,6 +222,19 @@ backend under your plan. This is the path OpenAI documents for third-party tools
 same ChatGPT account twice gains no quota (OpenAI revokes the older grant). Gemini plans stay
 unsupported: Google's terms do not allow it.
 
+## 5b3. One model across providers (groups)
+The same model is often listed under different names: `claude-opus-5-5` natively, `anthropic/claude-opus-5.5`
+on OpenRouter. A **model group** is one name with an explicit account order, and each entry carries the
+name that account serves. Requests for the group name, or any alias, walk that order until one answers;
+a quota or rate limit moves to the next entry and rests the first, exactly like a pin.
+
+- Dashboard **Model groups**: approve a suggestion (names that differ only by vendor prefix or
+  separators, on two or more accounts), reorder with the arrows, remove.
+- CLI: `aiswap groups suggest`, then
+  `aiswap groups set claude-opus-5-5 --order claude-max:claude-opus-5-5,openrouter:anthropic/claude-opus-5.5 --aliases anthropic/claude-opus-5.5`.
+- Creating a group replaces any pinned pool under the same names. Different versions are never merged
+  automatically; approve only what is truly the same model.
+
 ## 5c. The Clients page
 The dashboard's **Clients** page prints one pastable setting per tool, with the real proxy
 token filled in and the same honest limitations list as `aiswap clients`. The API never

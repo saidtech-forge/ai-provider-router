@@ -12,6 +12,8 @@ import {
   status,
   usage,
   usageEvents,
+  groups,
+  groupSuggestions,
 } from './data'
 import type { Account, CapPut, Pool } from '../types'
 
@@ -26,6 +28,7 @@ declare global {
     __claudeConnects?: unknown[]
     __verifyCalls?: string[]
     __deletedAccounts?: string[]
+    __groupsPuts?: unknown[]
   }
 }
 
@@ -280,4 +283,36 @@ export const handlers = [
   http.get('*/api/catalog', () => ok(catalog)),
 
   http.get('*/api/clients', () => ok(clients)),
+
+  http.get("*/api/groups", () => ok(groups)),
+
+  http.get("*/api/groups/suggestions", () =>
+    ok(groupSuggestions.filter((s) => !groups.some((g) => g.name === s.name))),
+  ),
+
+  http.put("*/api/groups", async ({ request }) => {
+    const body = (await request.json()) as {
+      name: string
+      aliases: string[]
+      entries: { account_id: number; model_id: string }[]
+    }
+    ;(window.__groupsPuts ??= []).push(body)
+    const entries = body.entries.map((entry, index) => ({
+      account_id: entry.account_id,
+      account_label: accounts.find((a) => String(a.id) === String(entry.account_id))?.label ?? "?",
+      model_id: entry.model_id,
+      position: index + 1,
+    }))
+    const saved = { name: body.name, aliases: body.aliases, entries }
+    const existing = groups.findIndex((g) => g.name === body.name)
+    if (existing === -1) groups.push(saved)
+    else groups[existing] = saved
+    return ok(saved)
+  }),
+
+  http.delete("*/api/groups/:name", ({ params }) => {
+    const index = groups.findIndex((g) => g.name === params.name)
+    if (index !== -1) groups.splice(index, 1)
+    return ok({ deleted: params.name })
+  }),
 ]

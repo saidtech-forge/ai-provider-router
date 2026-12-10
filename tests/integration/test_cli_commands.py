@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from sqlalchemy import select
 from tests.conftest import seed_account
+from tests.mock_provider import MockProvider
 from typer.testing import CliRunner
 
 from aiswap import cli, secrets
@@ -287,3 +288,37 @@ def test_a_new_key_on_a_cap_disabled_account_is_checked(gw, mock_server):
 
     assert [a.state for a in gw.rows(Account)] == ["active"]
 
+
+
+def test_groups_set_list_suggest_and_remove(gw, mock_server, monkeypatch):
+    monkeypatch.setattr(aiswap_db, "get_engine", lambda: gw.engine)
+    first = mock_server
+    second = MockProvider(models=["mock-ok"])
+    second.start()
+    try:
+        gw.seed(first, "buyer")
+        gw.seed(second, "native")
+
+        async def catalog() -> None:
+            async with gw.sm() as session:
+                session.add_all([
+                    CatalogEntry(provider="buyer", model_id="acme/mock-ok"),
+                    CatalogEntry(provider="native", model_id="mock_ok"),
+                ])
+                await session.commit()
+        gw.run(catalog())
+
+        suggested = json.loads(gw.invoke("groups", "suggest", "--json"))
+        assert [s["name"] for s in suggested] == ["mock-ok"]
+
+        order = "native:mock_ok,buyer:acme/mock-ok"
+        gw.invoke("groups", "set", "mock-ok", "--order", order, "--aliases", "acme/mock-ok")
+        listed = json.loads(gw.invoke("groups", "list", "--json"))
+        assert listed[0]["entries"][0]["account_label"] == "native"
+        assert "acme/mock-ok" in listed[0]["aliases"]
+
+        gw.invoke("groups", "set", "other", "--order", "buyer:acme/mock-ok", "--aliases", "mock-ok", code=2)
+        gw.invoke("groups", "remove", "mock-ok")
+        assert gw.invoke("groups", "remove", "mock-ok", code=1)
+    finally:
+        second.stop()

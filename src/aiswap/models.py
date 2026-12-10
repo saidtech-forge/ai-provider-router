@@ -164,3 +164,34 @@ class AuditEntry(Base):
     action: Mapped[str] = mapped_column(String(64), nullable=False)
     entity: Mapped[str] = mapped_column(String(128), nullable=False)
     summary: Mapped[str] = mapped_column(String(512), nullable=False, default="")
+
+
+class ModelGroup(Base):
+    """One logical model served by several accounts, each under its own provider name (FR-3)."""
+
+    __tablename__ = "model_groups"
+
+    name: Mapped[str] = mapped_column(String(128), primary_key=True)
+
+
+class ModelGroupEntry(Base):
+    __tablename__ = "model_group_entries"
+    __table_args__ = (UniqueConstraint("group_name", "position", name="uq_group_position"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    group_name: Mapped[str] = mapped_column(
+        String(128), ForeignKey("model_groups.name", ondelete="CASCADE"), nullable=False
+    )
+    account_id: Mapped[int] = mapped_column(Integer, ForeignKey(FK_ACC, ondelete="CASCADE"), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    model_id: Mapped[str] = mapped_column(String(128), nullable=False)  # what this account calls it
+
+
+class ModelGroupAlias(Base):
+    __tablename__ = "model_group_aliases"
+
+    alias: Mapped[str] = mapped_column(String(128), primary_key=True)
+    group_name: Mapped[str] = mapped_column(
+        String(128), ForeignKey("model_groups.name", ondelete="CASCADE"), nullable=False
+    )
+

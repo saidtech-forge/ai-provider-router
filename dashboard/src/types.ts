@@ -215,6 +215,25 @@ export interface CatalogModel {
   description?: string
 }
 
+export interface GroupEntry {
+  account_id: number | string
+  account_label: string
+  model_id: string
+  position: number
+}
+
+export interface ModelGroup {
+  name: string
+  aliases: string[]
+  entries: GroupEntry[]
+}
+
+export interface GroupSuggestion {
+  name: string
+  aliases: string[]
+  entries: { account_id: number | string; account_label: string; model_id: string }[]
+}
+
 export interface ClientsResponse {
   snippets: { tool: string; config: string }[]
   limitations: { app: string; status: string; note: string }[]

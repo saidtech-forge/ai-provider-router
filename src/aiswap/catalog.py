@@ -395,8 +395,14 @@ async def mark_mapped(session: AsyncSession) -> int:
 
 
 async def routable_models(session: AsyncSession) -> list[tuple[str, str]]:
-    """(model id, display name) a caller can request: pinned pool names plus every listed model."""
+    """(model id, display name) a caller can request: model groups, pinned pools, every listed model."""
+    from aiswap.models import ModelGroup, ModelGroupAlias  # noqa: PLC0415
+
     names = {group: "" for group in (await session.execute(select(PoolEntry.group_name).distinct())).scalars().all()}
+    names |= {
+        name: "" for name in (await session.execute(select(ModelGroup.name))).scalars().all()
+    }
+    names |= {alias.alias: "" for alias in (await session.execute(select(ModelGroupAlias))).scalars().all()}
     rows = (await session.execute(select(CatalogEntry).where(CatalogEntry.status != "retired"))).scalars().all()
     accounts = (await session.execute(select(Account))).scalars().all()
     unverified = {catalog_key(a) for a in accounts if a.state == "unverified"}

@@ -256,17 +256,20 @@ class ChainRunner:
                     break
                 tried_ids.add(account.id)
                 chain_labels.append(account.label)
+                entry = next((e for e in entries if e.account_id == account.id), None)
+                attempt_model = (getattr(entry, "model_id", None) or model)
+                attempt = payload if attempt_model == model else {**payload, "model": attempt_model}
                 api_key = await self._api_key_for(session, account)
                 if api_key is None:
                     reasons.append(f"{account.label}: missing credential")
                     continue
-                cap = await self._spend_cap_hit(session, account, payload, model)
+                cap = await self._spend_cap_hit(session, account, attempt, attempt_model)
                 if cap is not None:
                     reasons.append(f"{account.label}: {cap} cap")
                     continue
                 try:
                     response, usage = await engine.complete_non_stream(
-                        account, api_key, payload, self.settings
+                        account, api_key, attempt, self.settings
                     )
                     await self._note_long_cache_refusal(session)
                 except engine.UpstreamError as exc:
@@ -275,7 +278,7 @@ class ChainRunner:
                         session, account, account.provider, exc.headers, self.settings, exc.reason
                     )
                     continue
-                served_model = engine.resolve_served_model(account, model)
+                served_model = engine.resolve_served_model(account, attempt_model)
                 latency = usage.pop("_latency_ms", 0)
                 estimated = bool(usage.pop("estimated", False))
                 prices = await prices_for(session, account, served_model)
@@ -367,16 +370,19 @@ class ChainRunner:
                     break
                 tried_ids.add(account.id)
                 chain_labels.append(account.label)
+                entry = next((e for e in entries if e.account_id == account.id), None)
+                attempt_model = (getattr(entry, "model_id", None) or model)
+                attempt = payload if attempt_model == model else {**payload, "model": attempt_model}
                 api_key = await self._api_key_for(session, account)
                 if api_key is None:
                     reasons.append(f"{account.label}: missing credential")
                     continue
-                cap = await self._spend_cap_hit(session, account, payload, model)
+                cap = await self._spend_cap_hit(session, account, attempt, attempt_model)
                 if cap is not None:
                     reasons.append(f"{account.label}: {cap} cap")
                     continue
                 try:
-                    handle = await engine.open_stream(account, api_key, payload, self.settings)
+                    handle = await engine.open_stream(account, api_key, attempt, self.settings)
                     await self._note_long_cache_refusal(session)
                 except engine.UpstreamError as exc:
                     reasons.append(f"{account.label}: {exc.reason}")
