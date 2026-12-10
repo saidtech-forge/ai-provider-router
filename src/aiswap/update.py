@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import http.client
 import json
 import os
 import re
@@ -17,13 +18,11 @@ import socket
 import sqlite3
 import subprocess
 import sys
-import urllib.request
 from importlib.metadata import version
 from pathlib import Path
 
 from platformdirs import user_data_dir
 
-PYPI_URL = "https://pypi.org/pypi/litellm/json"
 NOTES_URL = "https://github.com/BerriAI/litellm/releases"
 PROVIDERS_CODE = "import json, litellm; print(json.dumps([getattr(p, 'value', p) for p in litellm.provider_list]))"
 UV_TIMEOUT_S = 600
@@ -49,8 +48,15 @@ def installed_version() -> str:
 
 
 def latest_version() -> str:
-    with urllib.request.urlopen(PYPI_URL, timeout=30) as response:  # noqa: S310 - fixed https URL
-        return json.load(response)["info"]["version"]
+    """pypi.org over HTTPS, host and path fixed: no scheme or URL is ever taken from input."""
+    connection = http.client.HTTPSConnection("pypi.org", timeout=30)
+    try:
+        connection.request("GET", "/pypi/litellm/json", headers={"Accept": "application/json"})
+        response = connection.getresponse()
+        body = response.read()
+    finally:
+        connection.close()
+    return json.loads(body)["info"]["version"]
 
 
 def release(text: str) -> tuple[int, ...]:
