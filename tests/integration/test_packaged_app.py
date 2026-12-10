@@ -267,3 +267,14 @@ def test_the_tray_pause_switch_persists_and_reloads(database):
     assert asyncio.run(loaded()) is True
     tray.set_paused(state, False)
     assert state.settings.paused is False
+
+
+async def test_status_reports_the_paused_switch(app_client):
+    from dataclasses import replace
+
+    client, _sm = app_client
+    gateway = client._transport.app.state.gateway  # noqa: SLF001 - the app under test
+
+    assert (await client.get("/api/status")).json()["paused"] is False
+    gateway.settings = replace(gateway.settings, paused=True)
+    assert (await client.get("/api/status")).json()["paused"] is True
