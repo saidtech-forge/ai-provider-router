@@ -22,7 +22,12 @@ from aiswap import secrets  # noqa: E402
 folder = Path(sys.argv[1])
 port = int(sys.argv[2]) if len(sys.argv) > 2 else 8791
 work = Path(tempfile.mkdtemp(prefix="aiswap-smoke-"))
-env = {**os.environ, "AISWAP_DB": str(work / "smoke.db"), "WIN_PD_OVERRIDE_LOCAL_APPDATA": str(work / "local")}
+KEEP = ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "COMSPEC", "PATHEXT", "USERPROFILE", "APPDATA",
+        "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE", "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH", "PSMODULEPATH")
+env = {key: value for key, value in os.environ.items() if key.upper() in KEEP}
+# The programs below are fixed paths inside the build; the environment carries no arguments.  # nosemgrep
+env |= {"AISWAP_DB": str(work / "smoke.db"), "WIN_PD_OVERRIDE_LOCAL_APPDATA": str(work / "local")}
 
 with socket.socket() as probe:
     assert probe.connect_ex(("127.0.0.1", port)) != 0, f"port {port} busy"
@@ -34,14 +39,15 @@ results: dict[str, bool] = {}
 
 
 def cli(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [str(folder / "aiswap.exe"), *args], env=env, capture_output=True, text=True, encoding="utf-8", timeout=180
+    return subprocess.run(  # nosemgrep: dangerous-subprocess-use-tainted-env-args
+        [str(folder / "aiswap.exe"), *args], env=env, capture_output=True, text=True,  # nosemgrep
+        encoding="utf-8", timeout=180
     )
 
 
 def serve_and(program: str, checks) -> None:
-    process = subprocess.Popen(
-        [str(folder / program), "serve", "--port", str(port), "--no-jobs"], env=env,
+    process = subprocess.Popen(  # nosemgrep: dangerous-subprocess-use-tainted-env-args
+        [str(folder / program), "serve", "--port", str(port), "--no-jobs"], env=env,  # nosemgrep
         stdout=subprocess.DEVNULL if program == "aiswap.exe" else None,
     )
     try:

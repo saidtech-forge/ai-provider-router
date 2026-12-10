@@ -58,6 +58,7 @@ async def init_db(engine: AsyncEngine) -> None:
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # Schema DDL carries no values: there is nothing to bind.  # nosemgrep: avoid-sqlalchemy-text
         await conn.execute(text("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)"))  # noqa: E501
         row = await conn.execute(text("SELECT version FROM schema_version"))
         current = row.scalar()
@@ -69,9 +70,13 @@ async def init_db(engine: AsyncEngine) -> None:
         else:
             for version in range(int(current) + 1, SCHEMA_VERSION + 1):
                 for table, column, definition in _ADDED_COLUMNS.get(version, []):
-                    existing = {row[1] for row in (await conn.execute(text(f"PRAGMA table_info({table})"))).all()}
+                    # The table and column names below are this module's own constants, never input.
+                    pragma = text(f"PRAGMA table_info({table})")  # nosemgrep: avoid-sqlalchemy-text
+                    existing = {row[1] for row in (await conn.execute(pragma)).all()}
                     if column not in existing:
-                        await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {definition}"))
+                        alter = f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
+                        ddl = text(alter)  # nosemgrep: avoid-sqlalchemy-text
+                        await conn.execute(ddl)
             await conn.execute(text("UPDATE schema_version SET version = :v"), {"v": SCHEMA_VERSION})
 
 

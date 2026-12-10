@@ -1,0 +1,4 @@
+# built by the dashboard, minified, and not hand-written
+src/aiswap/static/
+node_modules/
+dashboard/tests/e2e/__screenshots__/
