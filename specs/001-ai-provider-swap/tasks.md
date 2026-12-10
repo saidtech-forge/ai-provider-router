@@ -1,12 +1,12 @@
-﻿# Tasks: Local AI Provider Swap Gateway
+# Tasks: Local AI Provider Swap Gateway
 
 > **STATUS (2026-12-06): ALL PHASES IMPLEMENTED.** Full suite green: ruff clean, mypy clean (28 files),
 > 34 backend tests (real SQLite + real OS keyring + real-HTTP mock providers), dashboard tsc + 8 vitest
 > + 6 Playwright e2e with EN/AR-RTL screenshots, packaged-app e2e smoke (SPA + healthz + auth guards).
-> Honest deferrals carried forward: OAuth subscription spike (FR-006 gate â†’ v0.2), macOS/Linux
-> autostart units (R7: Windows first), PyInstaller .exe packaging (release.yml ships uv builds;
-> exe path pending), `aiswap update` guided upgrade (update-check reports only), dashboard
-> /api/clients page (CLI + management API ship the snippets).
+> Honest deferrals carried forward: OAuth subscription spike (FR-006 gate, v0.2 only).
+> macOS/Linux autostart, PyInstaller exe plus Inno Setup installer, the guided `aiswap update`
+> and the dashboard Clients page are built (2026-12-09; see packaging/ and src/aiswap/update.py).
+
 
 **Input**: Design documents from `/specs/001-ai-provider-swap/` (plan.md, spec.md, research.md, data-model.md, contracts/, quickstart.md)
 

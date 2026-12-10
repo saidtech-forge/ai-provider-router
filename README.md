@@ -11,19 +11,31 @@ or Anthropic-compatible endpoint (opencode, Claude Code, Cline/Roo/Continue, Her
 orchestrated by Multica, generic SDKs) — with an honest matrix for apps that hard-wire their
 endpoint (ChatGPT desktop / Claude Desktop chat).
 
-## Install (from source, today)
+## Install
+
+**Windows installer (no Python needed).** `dist\aiswap-setup-<version>.exe` installs aiswap for
+your user; two optional ticks add start-at-login and the `aiswap` command to your PATH.
+Uninstall removes what it added, and offers (never assumes) deleting your stored keys. The
+installer is not code-signed, so SmartScreen warns the first time.
+
+**uv, on Windows, macOS and Linux (needs Python 3.12+).**
 
 ```powershell
-git clone <this repo>; cd "ai agent swaps"
-uv sync
-cd dashboard; npm install; npm run build; cd ..   # builds SPA into src/aiswap/static
-uv run aiswap init       # wizard: language (en/ar), proxy token, first account
-uv run aiswap serve      # gateway + dashboard on http://127.0.0.1:8787
-uv run aiswap service install   # optional: auto-start with Windows + tray
+uv tool install "D:\AI agent Swaps"
+aiswap init              # wizard: language (en/ar), proxy token, first account
+aiswap service install   # start at login: HKCU Run / LaunchAgent / systemd user unit
+aiswap tray              # the gateway, with a tray icon
 ```
 
-PyPI/uv-tool install and the standalone Windows `.exe` are the release packaging targets
-(GitHub Release builds the wheel on tags).
+The gateway answers on http://127.0.0.1:8787; the port opens immediately and the first model
+list follows in the background. Building from a checkout instead:
+
+```powershell
+uv sync
+cd dashboard; npm install; npm run build; cd ..   # builds SPA into src/aiswap/static
+```
+
+GitHub Releases build the wheel, the exe and the installer on every tag.
 
 ## Daily use
 
@@ -36,6 +48,7 @@ uv run aiswap accounts add|list|edit|enable|disable|remove|verify
 uv run aiswap pools set <model> --order acc-a,acc-b     # optional: pin an order for one model
 uv run aiswap pools test <model>                        # check each account that would serve it
 uv run aiswap usage show     # this month: requests, tokens, recent swaps (costs are list-price estimates)
+uv run aiswap update --check   # is a newer provider engine available?
 uv run aiswap notifications list --unread
 uv run aiswap export backup.json   # and `import backup.json`; keys are never in the file
 uv run aiswap doctor         # one-screen diagnostics

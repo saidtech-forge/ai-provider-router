@@ -8,7 +8,7 @@ you configure.
 
 ---
 
-## 1. Install (one command)
+## 1. Install (one command, or the Windows installer)
 
 ```powershell
 cd "D:\AI agent Swaps"
@@ -215,6 +215,11 @@ Summary: original tools:
 their chat models can't be swapped (Claude Desktop MCP integration is a later milestone).
 **Automation:** `aiswap configure all` (section 5) does the safe ones for you.
 
+## 5c. The Clients page
+The dashboard's **Clients** page prints one pastable setting per tool, with the real proxy
+token filled in and the same honest limitations list as `aiswap clients`. The API never
+returns the token; only the page the gateway serves to your loopback browser carries it.
+
 ## 6. Run it
 
 ```powershell
@@ -274,6 +279,12 @@ zero commands** — swaps happen and are announced; you watch the dashboard when
   minutes left, rests 30 minutes while other accounts serve the request, and is tried again by the
   next request after that. Recharge it and it comes back with no action; **retry now** forces it.
 
+## 7b. Updating the provider engine
+`aiswap update --check` says whether a newer LiteLLM exists and links its release notes;
+`aiswap update` lists it, then upgrades in one go and reports providers it newly supports.
+Quit the gateway first (tray > Quit): Windows cannot replace a loaded compiled module. A failed
+upgrade puts the previous version back. The packaged exe updates through a newer setup file.
+
 ## 8. Model catalog (always current)
 
 A refresh at startup and a daily job pull each account's model list into your local catalog
@@ -286,6 +297,12 @@ filters by capability, and shows for each model whether it **thinks** (reasoning
 capabilities (tools, images, PDF, JSON output, web search) and what it is **best for**. All of it
 comes from the providers' own model lists (Ollama's `/api/show` for Ollama), with LiteLLM's model
 table filling gaps; a model nobody describes shows `—` rather than a guess.
+
+## 8b. Start at login
+`aiswap service install` registers a user-session entry on each desktop: HKCU Run on Windows
+(no console window), a LaunchAgent on macOS, a systemd user unit on Linux. Never a system
+service: the credential store belongs to your user. `aiswap service uninstall` removes it;
+`--purge-keys` also wipes every stored key and the proxy token.
 
 ## 9. Languages
 
