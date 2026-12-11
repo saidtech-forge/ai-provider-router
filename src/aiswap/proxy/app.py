@@ -127,6 +127,12 @@ def create_app(state: AppState, scan_on_start: bool = False, enable_jobs: bool =
 
     app.include_router(management_router)
 
+    from aiswap.proxy.passthrough import router as passthrough_router  # noqa: PLC0415
+
+    # Unmatched /v1/* and /api/* reach Anthropic untouched (Claude Code's account channel).
+    # Registered after every specific route so only what the gateway does not serve is carried.
+    app.include_router(passthrough_router)
+
     @app.get("/healthz")
     async def healthz() -> dict[str, bool]:
         return {"ok": True}
