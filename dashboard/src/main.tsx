@@ -13,7 +13,7 @@ const queryClient = new QueryClient({
 async function boot(): Promise<void> {
   if (import.meta.env.VITE_USE_MSW === '1') {
     const { worker } = await import('./msw/browser')
-    await worker.start({ onUnhandledRequest: 'bypass', quiet: true })
+    await worker.start({ onUnhandledFrame: 'bypass', quiet: true })
   }
   createRoot(document.getElementById('root') as HTMLElement).render(
     <StrictMode>
