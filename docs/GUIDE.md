@@ -241,14 +241,17 @@ Continue and Claude Code, sets the tool up itself: **set up** rewrites that tool
 after taking a backup, **restore original** puts its previous config back. Claude Code needs the
 project folder. Custom groups: `aiswap groups set`.
 
-## 5d. What stops working while a tool points here
-Claude Code features that use Anthropic's own account channel are unavailable in a routed
-session: **/remote-control** (drives the session from claude.ai), ultra/cloud review, and
-anything else that needs Anthropic's feature-flag service or your claude.ai subscription auth.
-The CLI reports "/remote-control isn't available in this environment" because its base URL and
-token now point at the router. Restore the project (Clients -> restore original, or
-`aiswap configure claude-code --project <folder> --rollback`) to use them; run the routed
-session in projects that do not need them.
+## 5d. Claude Code account features (Remote Control, cloud review)
+Claude Code sends every Anthropic request through its base URL, so a routed session carries its
+account-channel traffic too. The router forwards everything it does not serve itself to
+api.anthropic.com untouched — inference (/v1/messages) is routed through your pools, and
+**/remote-control**, ultra/cloud review, the feature-flag service and future endpoints work as
+when the CLI talks to Anthropic directly.
+The account channel needs a credential: connect your Claude plan with a `claude setup-token`
+(`aiswap accounts` → the plan flow, or run `claude setup-token` and add the account) and the
+router injects that token for channel calls, exactly what the CLI itself would send. The proxy
+token never leaves your machine. Without a setup-token, unauthenticated channel endpoints still
+work; authenticated ones answer Anthropic's own 401.
 
 ### Tray controls
 The tray menu holds the gateway's quick switches (FR-017): **Pause proxy** / **Resume proxy**
