@@ -199,7 +199,7 @@ def build_mock_app(models: list[Any] | None = None, seen: list[dict[str, Any]] |
 
     @app.get("/v1/models")
     @app.get("/models")
-    async def models() -> dict[str, Any]:
+    async def list_models() -> dict[str, Any]:
         return {"object": "list", "data": listed}
 
     @app.post("/api/show")

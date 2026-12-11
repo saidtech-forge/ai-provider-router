@@ -39,7 +39,7 @@ export const en = {
   'clients.result': 'result',
   'clients.manual_title': 'Manual only',
   'clients.restore_all': 'restore everything',
-  'clients.routed_only': 'While a tool points here, features that need the provider own account channel stay off (Claude Code /remote-control and cloud review). Restore first to use them.',
+  'clients.routed_only': 'Claude Code features that use Anthropic own account channel (/remote-control, cloud review) keep working: the router forwards them to Anthropic untouched. Connect the plan with a `claude setup-token` so the channel has a credential.',
   'nav.settings': 'Settings',
 
   'common.loading': 'loading…',
@@ -350,7 +350,7 @@ export const ar: Record<MsgKey, string> = {
   'clients.result': 'النتيجة',
   'clients.manual_title': 'يدوي فقط',
   'clients.restore_all': 'استعادة كل شيء',
-  'clients.routed_only': 'ما دامت الأداة موجهة إلى هنا، تتعطل الميزات التي تحتاج قناة حساب المزوّد نفسه (مثل /remote-control ومراجعة السحابة في Claude Code). استعد الإعداد الأصلي أولًا.',
+  'clients.routed_only': 'ميزات Claude Code التي تحتاج قناة حساب Anthropic نفسه (مثل /remote-control ومراجعة السحابة) تبقى تعمل: الموجّه يمرّرها إلى Anthropic كما هي. اربط خطة Claude برمز `claude setup-token` لتكون للقناة بيانات اعتماد.',
   'nav.settings': 'الإعدادات',
 
   'common.loading': 'جارٍ التحميل…',

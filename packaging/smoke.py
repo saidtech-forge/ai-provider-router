@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -45,15 +46,15 @@ results: dict[str, bool] = {}
 
 
 def cli(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(  # nosemgrep: dangerous-subprocess-use-tainted-env-args
-        [str(folder / "aiswap.exe"), *args], env=env, capture_output=True, text=True,  # nosemgrep
+    return subprocess.run(  # noqa: S603 - fixed exe path inside the build, no untrusted input
+        [str(folder / "aiswap.exe"), *args], env=env, capture_output=True, text=True,
         encoding="utf-8", timeout=180
     )
 
 
-def serve_and(program: str, checks) -> None:
-    process = subprocess.Popen(  # nosemgrep: dangerous-subprocess-use-tainted-env-args
-        [str(folder / program), "serve", "--port", str(port), "--no-jobs"], env=env,  # nosemgrep
+def serve_and(program: str, checks: Callable[[], None]) -> None:
+    process = subprocess.Popen(  # noqa: S603 - fixed exe path inside the build, no untrusted input
+        [str(folder / program), "serve", "--port", str(port), "--no-jobs"], env=env,
         stdout=subprocess.DEVNULL if program == "aiswap.exe" else None,
     )
     try:
@@ -78,7 +79,10 @@ def full_checks() -> None:
     token = secrets.get_proxy_token()
     auth = {"Authorization": f"Bearer {token}"}
     page = httpx.get(base + "/", timeout=30)
-    token_in_page = page.text.split("__AISWAP_TOKEN__=")[-1].split("</script>")[0].strip() if "__AISWAP_TOKEN__" in page.text else ""
+    token_in_page = (
+        page.text.split("__AISWAP_TOKEN__=")[-1].split("</script>")[0].strip()
+        if "__AISWAP_TOKEN__" in page.text else ""
+    )
     results["dashboard served"] = page.status_code == 200 and token_in_page == f'"{token}"'
     asset = page.text.split('src="')[1].split('"')[0] if 'src="' in page.text else ""
     results["dashboard script served"] = bool(asset) and httpx.get(base + asset, timeout=30).status_code == 200
@@ -88,7 +92,8 @@ def full_checks() -> None:
         ("openai chat", "/v1/chat/completions", {"model": "mock-ok", "messages": message}),
         ("openai stream", "/v1/chat/completions", {"model": "mock-ok", "messages": message, "stream": True}),
         ("anthropic messages", "/v1/messages", {"model": "mock-ok", "messages": message, "max_tokens": 50}),
-        ("anthropic stream", "/v1/messages", {"model": "mock-ok", "messages": message, "max_tokens": 50, "stream": True}),
+        ("anthropic stream", "/v1/messages",
+         {"model": "mock-ok", "messages": message, "max_tokens": 50, "stream": True}),
     ):
         reply = httpx.post(base + path, headers=auth, json=body, timeout=120)
         ok = reply.status_code == 200 and "aiswap:" not in reply.text
