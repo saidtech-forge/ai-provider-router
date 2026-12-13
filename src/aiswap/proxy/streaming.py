@@ -107,6 +107,8 @@ class ChainRunner:
 
         if engine.uses_claude_cli(account):
             return "claude-cli"  # the CLI holds its own login; nothing to read here
+        if engine.uses_codex_cli(account):
+            return "codex-cli"  # the CLI holds its own login; nothing to read here
         if engine.uses_chatgpt(account):
             from aiswap import chatgpt  # noqa: PLC0415
             from aiswap.notifier import notify  # noqa: PLC0415

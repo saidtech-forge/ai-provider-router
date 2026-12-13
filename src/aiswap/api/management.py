@@ -246,9 +246,71 @@ async def claude_connect(request: Request, body: ClaudeConnectIn) -> dict[str, A
         return _account_view(account)
 
 
+class CodexConnectIn(BaseModel):
+    label: str | None = None
+    acknowledge_terms: bool = False
+
+
+@router.post("/subscriptions/codex/connect", status_code=201, response_model=None)
+async def codex_connect(request: Request, body: CodexConnectIn) -> dict[str, Any] | JSONResponse:
+    """Add a ChatGPT plan account served by the local `codex` CLI in its own CODEX_HOME.
+
+    The gateway holds no OpenAI credential: the CLI signs in and renews by itself in the folder
+    this endpoint creates. Requires the owner's risk acknowledgement like the Claude flow.
+    """
+    from aiswap import codex_cli  # noqa: PLC0415
+
+    if not body.acknowledge_terms:
+        return JSONResponse(
+            {"detail": "acknowledge_terms must be true: plan logins through a gateway are at your own risk"},
+            status_code=422,
+        )
+    installed, _version = await asyncio.to_thread(subscriptions_mod._cli_version, "codex")
+    if not installed:
+        return JSONResponse({"detail": "Codex CLI is not installed: npm i -g @openai/codex"}, status_code=422)
+    state = _state(request)
+    async with state.session_factory() as session:
+        existing = (await session.execute(select(Account).where(Account.provider == "codex"))).scalars().all()
+        if existing:
+            return JSONResponse(
+                {"detail": "a codex account already exists; connect another ChatGPT login in a new home by hand"},
+                status_code=409,
+            )
+        taken = set((await session.execute(select(Account.label))).scalars().all())
+        base = body.label or "codex-plan"
+        label, number = base, 2
+        while label in taken:
+            label, number = f"{base}-{number}", number + 1
+        account = Account(provider="codex", label=label, kind="oauth_subscription", state="unverified", tos_ack=True)
+        session.add(account)
+        await session.flush()
+        codex_cli.home_dir(account)  # create the account's own CODEX_HOME now
+        await session.commit()
+        logged_in, plan = await asyncio.to_thread(codex_cli.login_status, account)
+        if logged_in:
+            account.state = "active"
+            await session.commit()
+            try:
+                await catalog.refresh_account(session, account)
+                await session.commit()
+            except Exception:  # noqa: BLE001 — usable now; the daily refresh fills the list
+                await session.rollback()
+            return _account_view(account)
+        account.state = "unverified"
+        account.disabled_reason = "sign in required in the account's CODEX_HOME"
+        await session.commit()
+        return JSONResponse(
+            {
+                "detail": codex_cli.login_hint(account),
+                "account_id": account.id,
+                "codex_home": codex_cli.home_dir(account),
+            },
+            status_code=202,
+        )
+
+
 class ChatGPTLoginIn(BaseModel):
     account_id: int | None = None  # set to renew an existing ChatGPT account
-
 
 @router.post("/subscriptions/chatgpt/login", response_model=None)
 async def chatgpt_login(request: Request, body: ChatGPTLoginIn) -> dict[str, Any] | JSONResponse:

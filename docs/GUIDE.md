@@ -253,6 +253,44 @@ router injects that token for channel calls, exactly what the CLI itself would s
 token never leaves your machine. Without a setup-token, unauthenticated channel endpoints still
 work; authenticated ones answer Anthropic's own 401.
 
+### 5e. ChatGPT plan through your own Codex CLI (`codex` accounts)
+The gateway can serve a ChatGPT plan entirely through your real, unmodified `codex` CLI — it is
+only a router in front of it. Nothing about OpenAI is reverse-engineered and the gateway holds
+no OpenAI credential: each account gets its own `CODEX_HOME` folder, you sign in there once,
+and the CLI keeps and renews the login itself, exactly as it does anywhere else.
+
+```powershell
+# connect (creates the account and its own CODEX_HOME, then checks the login)
+# dashboard: Accounts -> Subscriptions -> Codex CLI, or:
+aiswap accounts add --provider codex --kind oauth_subscription --label codex-plan
+
+# sign in inside that account's home (the connect answer prints the exact commands):
+$env:CODEX_HOME = "<the printed codex-home folder>"
+codex login --device-auth     # enter the code in the browser, done once
+
+# check it:
+aiswap accounts verify <label>
+```
+
+Every request for a `codex` account runs `codex exec --json` inside that home (read-only
+sandbox, an empty temp folder, none of your personal plugins or MCP servers), streams the
+answer back, and resumes the same Codex thread for follow-up messages. Your coding tool's
+functions are offered to Codex as a local MCP server hosted by the gateway; when Codex calls
+one, the turn pauses inside the live process, your tool runs in your project, and the answer
+resumes — one `codex exec` process serves a whole tool round-trip. Plan usage arrives in the
+normal usage view (tokens from `turn.completed`).
+
+| | Anthropic plan | ChatGPT plan |
+|---|---|---|
+| Real CLI used | `claude` (Claude Code) | `codex` (Codex CLI) |
+| Login lives in | the CLI (or a `claude setup-token`) | the CLI, in the account's `CODEX_HOME` |
+| Multi-account | own `CLAUDE_CONFIG_DIR` per account | own `CODEX_HOME` per account |
+| Your tools reach the model | MCP server hosted by the gateway | MCP server hosted by the gateway |
+| Files touched by the CLI | none (temp folder, no hooks) | none (read-only sandbox, temp folder) |
+
+The older ChatGPT path (device sign-in with tokens in the credential store) stays available for
+machines without the Codex CLI; prefer the `codex` account when the CLI is installed.
+
 ### Tray controls
 The tray menu holds the gateway's quick switches (FR-017): **Pause proxy** / **Resume proxy**
 (paused requests get a clear 503 in both OpenAI and Anthropic shapes; the port keeps

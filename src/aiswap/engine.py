@@ -31,6 +31,10 @@ def uses_claude_cli(account: Account) -> bool:
     return account.kind == "oauth_subscription" and account.provider == "claude-cli"
 
 
+def uses_codex_cli(account: Account) -> bool:
+    return account.kind == "oauth_subscription" and account.provider == "codex"
+
+
 def resolve_served_model(account: Account, requested_model: str) -> str:
     """LiteLLM model id for the account. Custom base URLs speak raw OpenAI-compatible names."""
     if account.base_url_override:
@@ -256,6 +260,11 @@ async def open_stream(account: Account, api_key: str, payload: dict[str, Any], s
 
         iterator = await relay.open_stream(account, payload, settings)
         return StreamHandle(account=account, served_model=resolve_served_model(account, ""), iterator=iterator)
+    if uses_codex_cli(account):
+        from aiswap import codex_relay  # noqa: PLC0415
+
+        iterator = await codex_relay.open_stream(account, payload, settings)
+        return StreamHandle(account=account, served_model=resolve_served_model(account, ""), iterator=iterator)
     response = await _acompletion(account, api_key, payload, settings, stream=True)
     served = resolve_served_model(account, str(payload.get("model", "")))
     return StreamHandle(account=account, served_model=served, iterator=response)
@@ -353,6 +362,10 @@ async def complete_non_stream(
         from aiswap import relay  # noqa: PLC0415
 
         response = await relay.complete(account, payload, settings)
+    elif uses_codex_cli(account):
+        from aiswap import codex_relay  # noqa: PLC0415
+
+        response = await codex_relay.complete(account, payload, settings)
     else:
         response = await _acompletion(account, api_key, payload, settings, stream=False)
     provider_usage = usage_from_response(response)

@@ -506,19 +506,31 @@ async def refresh_account(session: AsyncSession, account: Account) -> tuple[int,
     """Refresh one account's model list under its catalog key. Raises CatalogFetchError."""
     if account.provider == "claude-cli":
         return await _refresh_claude_cli(session, account)
-    if account.provider == "chatgpt":
-        from aiswap import chatgpt  # noqa: PLC0415
+    if account.provider == "codex":
+        from aiswap import codex_cli  # noqa: PLC0415
 
-        token = await chatgpt.access_token(account)
         key = catalog_key(account)
         listed: set[str] = set()
-        for model in await chatgpt.list_models(token):
+        for model in codex_cli.plan_models():
             model_id = str(model.get("id") or "")
             if model_id:
                 listed.add(model_id)
                 await upsert_entry(session, key, model_id, "", None, {})
         await mark_missing_retired(session, key, listed)
-        return 0, f"{len(listed)} model{'s' if len(listed) != 1 else ''}"
+        return 0, f"{len(listed)} model{'s' if len(listed) != 1 else ''} (plan defaults)"
+    if account.provider == "chatgpt":
+        from aiswap import chatgpt  # noqa: PLC0415
+
+        token = await chatgpt.access_token(account)
+        key = catalog_key(account)
+        chatgpt_listed: set[str] = set()
+        for model in await chatgpt.list_models(token):
+            model_id = str(model.get("id") or "")
+            if model_id:
+                chatgpt_listed.add(model_id)
+                await upsert_entry(session, key, model_id, "", None, {})
+        await mark_missing_retired(session, key, chatgpt_listed)
+        return 0, f"{len(chatgpt_listed)} model{'s' if len(chatgpt_listed) != 1 else ''}"
     target = await listing_request(account)
     if target is None:
         raise CatalogFetchError("no model listing available for this provider yet")
