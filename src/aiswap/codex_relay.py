@@ -105,9 +105,9 @@ def _images(content: Any) -> list[dict[str, Any]]:
             continue
         image = part.get("image_url")
         url = str(image.get("url") if isinstance(image, dict) else image or "")
-        match = re.match(r"data:([^;]+);base64,(.*)", url, re.DOTALL)
+        match = re.match(r"data:([a-z0-9.+-]+/[a-z0-9.+-]+);base64,", url, re.IGNORECASE)
         if match:
-            blocks.append({"type": "image", "media_type": match[1], "data": match[2]})
+            blocks.append({"type": "image", "media_type": match.group(1), "data": url[match.end() :]})
         elif url.startswith(("http://", "https://")):
             blocks.append({"type": "image", "media_type": "image/url", "url": url})
     return blocks
@@ -165,7 +165,7 @@ def hashlib_sha256(value: str) -> str:
 
 def _workdir_note(system: str) -> str:
     """The CLI runs in an empty temp folder; point it at the caller's project folder."""
-    match = re.search(r"(?im)^[\s\-*]*(?:primary\s+|current\s+)*working\s+directory[^:\n(]*:\s*(.+?)\s*$", system)
+    match = re.search(r"(?im)^[\s\-*]*(?:(?:primary|current)\s+)?working\s+directory[^\n:]*:\s*(.+?)\s*$", system)
     if not match:
         return ""
     folder = match.group(1).strip("`'\" ")
@@ -367,6 +367,9 @@ def _log_failure(session: Session, reason: str) -> None:
         )
 
 
+_IMAGE_SUFFIXES = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
+
+
 async def _images_files(session_dirs: list[str], payload: dict[str, Any]) -> list[str]:
     """Base64 image parts become files the CLI can attach; URLs are skipped (the CLI cannot fetch)."""
     paths: list[str] = []
@@ -383,9 +386,9 @@ async def _images_files(session_dirs: list[str], payload: dict[str, Any]) -> lis
                 raw = base64.b64decode(data)
             except (ValueError, TypeError):
                 continue
-            suffix = media.split("/")[-1] or "png"
+            suffix = _IMAGE_SUFFIXES.get(media, ".png")
             handle = tempfile.NamedTemporaryFile(  # noqa: SIM115 - the CLI reads it, then the dir is removed
-                prefix="aiswap-img-", suffix=f".{suffix}", dir=session_dirs[0] if session_dirs else None, delete=False
+                prefix="aiswap-img-", suffix=suffix, dir=session_dirs[0] if session_dirs else None, delete=False
             )
             handle.write(raw)
             handle.close()
