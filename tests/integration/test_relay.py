@@ -65,7 +65,8 @@ def gateway(tmp_path, monkeypatch, server_loop):
     settings = Settings(
         port=port, timeout_first_byte_s=20, timeout_idle_s=20, chain_depth=3, proxy_token_hash=hash_token(TOKEN)
     )
-    state = AppState(aiswap_db.make_sessionmaker(aiswap_db.create_db(path)), settings, static_dir=None)
+    gateway_engine = aiswap_db.create_db(path)
+    state = AppState(aiswap_db.make_sessionmaker(gateway_engine), settings, static_dir=None)
     server = uvicorn.Server(uvicorn.Config(create_app(state), host="127.0.0.1", port=port, log_level="error"))
 
     async def serve() -> None:
@@ -99,6 +100,7 @@ def gateway(tmp_path, monkeypatch, server_loop):
     client.close()
     server.should_exit = True
     thread.join(timeout=10)
+    asyncio.run(gateway_engine.dispose())
 
 
 def _calls(log: Path) -> list[dict[str, Any]]:

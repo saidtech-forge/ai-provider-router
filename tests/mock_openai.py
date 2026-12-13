@@ -33,7 +33,7 @@ def _sse(event: dict[str, Any]) -> str:
 
 class MockOpenAI:
     def __init__(self) -> None:
-        self.private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        self.private_key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
         self.base_url = ""
         self.user_code = "CODE-1"
         self.device_auth_id = "dev-1"

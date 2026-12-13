@@ -201,6 +201,54 @@ accounts_app = typer.Typer(help="manage provider accounts", no_args_is_help=True
 app.add_typer(accounts_app, name="accounts")
 
 
+@app.command("subscriptions-codex")
+def subscriptions_codex(
+    label: str | None = typer.Option(None, help="account label (default codex-plan)"),
+) -> None:
+    """Connect a ChatGPT plan served by your real `codex` CLI in its own CODEX_HOME.
+
+    The gateway holds no OpenAI credential; the CLI signs in and renews by itself. Plan logins
+    through a gateway are at your own risk — running this acknowledges that.
+    """
+    from aiswap import catalog, codex_cli  # noqa: PLC0415
+
+    async def _connect() -> None:
+        await aiswap_db.init_db(aiswap_db.get_engine())
+        await _ensure_token()
+        sm = _sessionmaker()
+        async with sm() as session:
+            existing = (await session.execute(select(Account).where(Account.provider == "codex"))).scalars().all()
+            if existing:
+                console.print(f"[yellow]a codex account already exists:[/yellow] #{existing[0].id} {existing[0].label}")
+                return
+            account = Account(
+                provider="codex",
+                label=label or "codex-plan",
+                kind="oauth_subscription",
+                state="unverified",
+                tos_ack=True,
+            )
+            session.add(account)
+            await session.flush()
+            home = codex_cli.home_dir(account)
+            await session.commit()
+            console.print(f"[green]codex home created:[/green] {home}")
+            logged_in, plan = await asyncio.to_thread(codex_cli.login_status, account)
+            if not logged_in:
+                console.print(codex_cli.login_hint(account))
+                return
+            account.state = "active"
+            await session.commit()
+            try:
+                await catalog.refresh_account(session, account)
+                await session.commit()
+            except Exception:  # noqa: BLE001 — usable now; the daily refresh fills the list
+                await session.rollback()
+            console.print(f"[green]connected{f' ({plan} plan)' if plan else ''}:[/green] #{account.id} {account.label}")
+
+    asyncio.run(_connect())
+
+
 @accounts_app.command("add")
 def accounts_add(
     provider: str = typer.Option(..., prompt=True),

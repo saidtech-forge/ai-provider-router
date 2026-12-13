@@ -241,14 +241,55 @@ Continue and Claude Code, sets the tool up itself: **set up** rewrites that tool
 after taking a backup, **restore original** puts its previous config back. Claude Code needs the
 project folder. Custom groups: `aiswap groups set`.
 
-## 5d. What stops working while a tool points here
-Claude Code features that use Anthropic's own account channel are unavailable in a routed
-session: **/remote-control** (drives the session from claude.ai), ultra/cloud review, and
-anything else that needs Anthropic's feature-flag service or your claude.ai subscription auth.
-The CLI reports "/remote-control isn't available in this environment" because its base URL and
-token now point at the router. Restore the project (Clients -> restore original, or
-`aiswap configure claude-code --project <folder> --rollback`) to use them; run the routed
-session in projects that do not need them.
+## 5d. Claude Code account features (Remote Control, cloud review)
+Claude Code sends every Anthropic request through its base URL, so a routed session carries its
+account-channel traffic too. The router forwards everything it does not serve itself to
+api.anthropic.com untouched — inference (/v1/messages) is routed through your pools, and
+**/remote-control**, ultra/cloud review, the feature-flag service and future endpoints work as
+when the CLI talks to Anthropic directly.
+The account channel needs a credential: connect your Claude plan with a `claude setup-token`
+(`aiswap accounts` → the plan flow, or run `claude setup-token` and add the account) and the
+router injects that token for channel calls, exactly what the CLI itself would send. The proxy
+token never leaves your machine. Without a setup-token, unauthenticated channel endpoints still
+work; authenticated ones answer Anthropic's own 401.
+
+### 5e. ChatGPT plan through your own Codex CLI (`codex` accounts)
+The gateway can serve a ChatGPT plan entirely through your real, unmodified `codex` CLI — it is
+only a router in front of it. Nothing about OpenAI is reverse-engineered and the gateway holds
+no OpenAI credential: each account gets its own `CODEX_HOME` folder, you sign in there once,
+and the CLI keeps and renews the login itself, exactly as it does anywhere else.
+
+```powershell
+# connect (creates the account and its own CODEX_HOME, then checks the login)
+# dashboard: Accounts -> Subscriptions -> Codex CLI, or:
+aiswap accounts add --provider codex --kind oauth_subscription --label codex-plan
+
+# sign in inside that account's home (the connect answer prints the exact commands):
+$env:CODEX_HOME = "<the printed codex-home folder>"
+codex login --device-auth     # enter the code in the browser, done once
+
+# check it:
+aiswap accounts verify <label>
+```
+
+Every request for a `codex` account runs `codex exec --json` inside that home (read-only
+sandbox, an empty temp folder, none of your personal plugins or MCP servers), streams the
+answer back, and resumes the same Codex thread for follow-up messages. Your coding tool's
+functions are offered to Codex as a local MCP server hosted by the gateway; when Codex calls
+one, the turn pauses inside the live process, your tool runs in your project, and the answer
+resumes — one `codex exec` process serves a whole tool round-trip. Plan usage arrives in the
+normal usage view (tokens from `turn.completed`).
+
+| | Anthropic plan | ChatGPT plan |
+|---|---|---|
+| Real CLI used | `claude` (Claude Code) | `codex` (Codex CLI) |
+| Login lives in | the CLI (or a `claude setup-token`) | the CLI, in the account's `CODEX_HOME` |
+| Multi-account | own `CLAUDE_CONFIG_DIR` per account | own `CODEX_HOME` per account |
+| Your tools reach the model | MCP server hosted by the gateway | MCP server hosted by the gateway |
+| Files touched by the CLI | none (temp folder, no hooks) | none (read-only sandbox, temp folder) |
+
+The older ChatGPT path (device sign-in with tokens in the credential store) stays available for
+machines without the Codex CLI; prefer the `codex` account when the CLI is installed.
 
 ### Tray controls
 The tray menu holds the gateway's quick switches (FR-017): **Pause proxy** / **Resume proxy**
