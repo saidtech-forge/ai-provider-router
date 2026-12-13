@@ -163,12 +163,17 @@ def hashlib_sha256(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()[:16]
 
 
+_WORKDIR_RE = re.compile(r"(?im)^[-* ]*(?:primary |current )?working +directory[^:\n]*:")
+
+
 def _workdir_note(system: str) -> str:
     """The CLI runs in an empty temp folder; point it at the caller's project folder."""
-    match = re.search(r"(?im)^[\s\-*]*(?:(?:primary|current)\s+)?working\s+directory[^\n:]*:\s*(.+?)\s*$", system)
+    match = _WORKDIR_RE.search(system)
     if not match:
         return ""
-    folder = match.group(1).strip("`'\" ")
+    folder = (system[match.end() :].splitlines() or [""])[0].strip("`'\" ")
+    if not folder:
+        return ""
     return (
         f"[Environment note: the user's project folder is {folder}. Every path in your tool calls refers to "
         "that folder on the user's machine. Ignore any other working directory you may have been told about.]\n\n"
