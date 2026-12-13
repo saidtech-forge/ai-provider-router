@@ -47,6 +47,7 @@ results: dict[str, bool] = {}
 
 def cli(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(  # noqa: S603 - fixed exe path inside the build, no untrusted input
+        # nosemgrep: dangerous-subprocess-use-tainted-env-args
         [str(folder / "aiswap.exe"), *args], env=env, capture_output=True, text=True,
         encoding="utf-8", timeout=180
     )
@@ -54,6 +55,7 @@ def cli(*args: str) -> subprocess.CompletedProcess:
 
 def serve_and(program: str, checks: Callable[[], None]) -> None:
     process = subprocess.Popen(  # noqa: S603 - fixed exe path inside the build, no untrusted input
+        # nosemgrep: dangerous-subprocess-use-tainted-env-args
         [str(folder / program), "serve", "--port", str(port), "--no-jobs"], env=env,
         stdout=subprocess.DEVNULL if program == "aiswap.exe" else None,
     )
