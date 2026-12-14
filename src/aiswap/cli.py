@@ -655,6 +655,78 @@ groups_app = typer.Typer(
 app.add_typer(groups_app, name="groups")
 
 
+memory_app = typer.Typer(help="local memory across conversations (enable with memory_enabled)", no_args_is_help=True)
+app.add_typer(memory_app, name="memory")
+
+
+def _memory_context(scope: str | None = None) -> tuple[str, str]:
+    """(scope, subject): explicit global is unscoped; explicit project/agent keys on this folder;
+    default is project memory for the current folder."""
+    if scope == "global":
+        return "global", ""
+    if scope in ("project", "agent"):
+        return scope, str(Path.cwd())[:200]
+    return "project", str(Path.cwd())[:200]
+
+
+@memory_app.command("save")
+def memory_save(
+    content: str,
+    scope: str | None = typer.Option(None, help="project | agent | global (default: project, this folder)"),
+) -> None:
+    """Store one durable fact for recall in later conversations."""
+    from aiswap import memory as memory_mod  # noqa: PLC0415
+
+    scope, subject = _memory_context(scope)
+
+    async def _save() -> int | None:
+        async with _sessionmaker()() as session:
+            memory_id = await memory_mod.save(session, content, scope, subject, "manual")
+            await session.commit()
+            return memory_id
+
+    memory_id = asyncio.run(_save())
+    if memory_id is None:
+        console.print("[yellow]nothing saved (empty content)[/yellow]")
+    else:
+        console.print(f"[green]saved memory #{memory_id}[/green] scope={scope} subject={subject}")
+
+
+@memory_app.command("search")
+def memory_search(query: str, scope: str | None = typer.Option(None, help="restrict to one scope")) -> None:
+    """Recall: keyword match with entity boost, best first."""
+    from aiswap import memory as memory_mod  # noqa: PLC0415
+
+    scope, subject = _memory_context(scope)
+
+    async def _search() -> list[dict[str, Any]]:
+        async with _sessionmaker()() as session:
+            return await memory_mod.search(session, query, scope, subject)
+
+    found = asyncio.run(_search())
+    if not found:
+        console.print("no memories matched")
+        return
+    for item in found:
+        console.print(f"#{item['id']} [{item['scope']}] {item['content']}")
+
+
+@memory_app.command("forget")
+def memory_forget(query: str, scope: str | None = typer.Option(None, help="restrict to one scope")) -> None:
+    """Remove matching memories (case-insensitive substring)."""
+    from aiswap import memory as memory_mod  # noqa: PLC0415
+
+    scope, subject = _memory_context(scope)
+
+    async def _forget() -> int:
+        async with _sessionmaker()() as session:
+            removed = await memory_mod.forget(session, query, scope, subject)
+            await session.commit()
+            return removed
+
+    console.print(f"removed {asyncio.run(_forget())} memory(ies)")
+
+
 def _parse_order(order: str) -> list[tuple[str, str]]:
     """`label:model,label:model`; a bare label keeps the model it already lists under that name."""
     pairs = []
