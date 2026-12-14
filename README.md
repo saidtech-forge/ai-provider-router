@@ -37,6 +37,14 @@ errors and timeouts, and tells you every swap. The command, package and data pat
 - **Usage you can see.** Per request: tokens, estimated cost, latency, failover chain. Caps
   demote or disable an account and alert you. The dashboard speaks English and Arabic (RTL).
 
+- **Memory you control.** Local memory across conversations: the model can save and recall
+  durable facts through tools the gateway hosts; the gateway can auto-extract facts after
+  turns (opt-in, it costs tokens); recall is injected into new conversations. Everything lives
+  in the local database, never leaves the machine, and never touches a live swap.
+- **Context optimizer.** Old tool results and stale reasoning clear out of long conversations
+  before they leave — Anthropic's own server-side strategies for native keys, the same
+  semantics locally for everyone else. Off by default.
+
 ## Status board
 
 Every capability, and where it stands: **✅ working in the tool today**, **🔧 in progress (core landed, being wired)**, **📋 planned next**.
@@ -52,14 +60,14 @@ flowchart LR
         P6["Memory CLI<br/>aiswap memory save/search/forget"]
     end
     subgraph working["🔧 in progress"]
-        W1["Context optimizer<br/>core merged, off by default"]
+        W1["Context optimizer<br/>merged, off by default"]
         W2["Local memory store<br/>ADD-only, FTS5, schema v3"]
+        W3["Memory MCP tools<br/>served through the relays"]
+        W4["Injection + auto-extraction<br/>gated, off by default"]
     end
     subgraph planned["📋 planned"]
-        F1["Memory MCP tools<br/>for every client through the relays"]
-        F2["Auto-extraction + injection<br/>on new conversations only"]
-        F3["Dashboard Memory page<br/>+ Settings toggles"]
-        F4["Optional embeddings<br/>routed through your pools"]
+        F1["Dashboard Memory page<br/>+ Settings toggles"]
+        F2["Optional embeddings<br/>routed through your pools"]
     end
     done ~~~ working ~~~ planned
 ```
