@@ -155,6 +155,32 @@ class Setting(Base):
     value: Mapped[str] = mapped_column(String, nullable=False)
 
 
+class Memory(Base):
+    """One durable fact. ADD-only: duplicates refresh last_used_at instead of rewriting (mem0 v3)."""
+
+    __tablename__ = "memories"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    scope: Mapped[str] = mapped_column(String(16), nullable=False, default="agent")  # agent | project | global
+    subject: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    content: Mapped[str] = mapped_column(String, nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="tool")  # tool | auto | manual
+    keywords: Mapped[str] = mapped_column(String, nullable=False, default="")
+    created_at: Mapped[str] = mapped_column(String(40), nullable=False, default=iso_now)
+    last_used_at: Mapped[str] = mapped_column(String(40), nullable=False, default=iso_now)
+    uses: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
+
+class MemoryLink(Base):
+    """Entity boost for retrieval: a capitalized name or identifier mentioned by a memory."""
+
+    __tablename__ = "memory_links"
+    __table_args__ = (UniqueConstraint("memory_id", "entity", name="uq_memory_entity"),)
+
+    memory_id: Mapped[int] = mapped_column(Integer, ForeignKey("memories.id", ondelete="CASCADE"), primary_key=True)
+    entity: Mapped[str] = mapped_column(String(128), primary_key=True)
+
+
 class AuditEntry(Base):
     __tablename__ = "audit_log"
 

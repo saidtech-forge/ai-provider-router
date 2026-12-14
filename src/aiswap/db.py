@@ -9,7 +9,11 @@ from platformdirs import user_data_dir
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+
+# FTS5 keyword index over memory contents (standalone table; rowid = memories.id; the app
+# writes and deletes alongside the memory row). Idempotent: every init runs it.
+_MEMORY_FTS_DDL = "CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(content)"
 
 # Columns added after v1. create_all() builds new tables with them; older databases get them here.
 _ADDED_COLUMNS: dict[int, list[tuple[str, str, str]]] = {
@@ -60,6 +64,7 @@ async def init_db(engine: AsyncEngine) -> None:
         await conn.run_sync(Base.metadata.create_all)
         # Schema DDL carries no values: there is nothing to bind.  # nosemgrep: avoid-sqlalchemy-text
         await conn.execute(text("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)"))  # noqa: E501
+        await conn.execute(text(_MEMORY_FTS_DDL))
         row = await conn.execute(text("SELECT version FROM schema_version"))
         current = row.scalar()
         if current is None:

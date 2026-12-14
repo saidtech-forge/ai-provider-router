@@ -1,0 +1,100 @@
+"""Optimizer and memory store unit tests."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from aiswap import memory, optimizer
+
+LONG = "x" * 200  # ~50 estimated tokens per result
+
+OPTIMIZER = {
+    "enabled": True,
+    "trigger_input_tokens": 100,
+    "keep_tool_uses": 2,
+    "keep_thinking_turns": 1,
+    "clear_at_least_tokens": 50,
+}
+
+
+def _payload(results: int = 4) -> dict[str, Any]:
+    messages: list[dict[str, Any]] = [{"role": "user", "content": "plan the work"}]
+    for index in range(results):
+        messages.append({"role": "assistant", "content": f"turn {index}", "reasoning_content": "t" * 400})
+        messages.append({"role": "user", "content": "go on"})
+        messages.append({"role": "tool", "tool_call_id": f"call_{index}", "content": f"result-{index} {LONG}"})
+    return {"messages": messages}
+
+
+def test_disabled_leaves_the_payload_alone():
+    payload = _payload()
+    out = optimizer.optimize_payload(payload, **{**OPTIMIZER, "enabled": False})
+    assert out["messages"][3]["content"].startswith("result-")
+    assert "optimizer_cleared_tokens" not in out
+
+
+def test_below_trigger_is_untouched():
+    payload = _payload(results=1)
+    out = optimizer.optimize_payload(payload, **OPTIMIZER)
+    assert all(m.get("content") != optimizer.CLEAR_NOTE for m in out["messages"] if m.get("role") == "tool")
+
+
+def test_clears_old_results_keeps_recent_and_the_turn_in_progress():
+    payload = _payload(results=4)
+    out = optimizer.optimize_payload(payload, **OPTIMIZER)
+    tools = [m for m in out["messages"] if m.get("role") == "tool"]
+    assert tools[0]["content"] == optimizer.CLEAR_NOTE
+    assert tools[-2:][0]["content"].startswith("result-2")  # keep_tool_uses=2 keeps the newest two
+    assert tools[-1]["content"].startswith("result-3")
+    # tool_call ids and roles are intact
+    assert [m["tool_call_id"] for m in tools] == [f"call_{i}" for i in range(4)]
+    assert out["optimizer_cleared_tokens"] >= 50
+
+
+def test_thinking_cleared_but_the_last_turn_kept():
+    payload = _payload(results=3)
+    out = optimizer.optimize_payload(payload, **OPTIMIZER)
+    thinking = [m.get("reasoning_content") for m in out["messages"] if m.get("role") == "assistant"]
+    assert thinking[-1] == "t" * 400  # keep_thinking_turns=1
+    assert thinking[0] == optimizer.THINKING_NOTE
+
+
+def test_small_clear_frees_nothing_and_history_stays():
+    payload = _payload(results=4)
+    settings = {**OPTIMIZER, "clear_at_least_tokens": 100_000}
+    out = optimizer.optimize_payload(payload, **settings)
+    assert all(m.get("content") != optimizer.CLEAR_NOTE for m in out["messages"] if m.get("role") == "tool")
+    assert "optimizer_cleared_tokens" not in out
+
+
+def test_idempotent_second_pass_is_a_noop():
+    payload = optimizer.optimize_payload(_payload(), **OPTIMIZER)
+    first = payload["optimizer_cleared_tokens"]
+    out = optimizer.optimize_payload(payload, **OPTIMIZER)
+    assert out["optimizer_cleared_tokens"] == first
+
+
+async def test_memory_save_search_forget(engine):
+    from aiswap.db import init_db
+
+    await init_db(engine)
+    sm = engine  # engine fixture yields AsyncEngine
+    from aiswap.db import make_sessionmaker
+
+    async with make_sessionmaker(sm)() as session:
+        await memory.save(session, "The deploy script lives in ops/deploy.ps1", "project", "D:/proj", "tool")
+        await memory.save(session, "Owner prefers bun over npm", "agent", "opencode", "tool")
+        await memory.save(session, "Owner prefers bun over npm", "agent", "opencode", "tool")  # duplicate refreshes
+        await session.commit()
+        found = await memory.search(session, "deploy script location", "project", "D:/proj")
+        assert found and "ops/deploy.ps1" in found[0]["content"]
+        assert (await memory.forget(session, "deploy script", "project", "D:/proj")) == 1
+        assert await memory.search(session, "deploy script location", "project", "D:/proj") == []
+        assert (await memory.count(session)).get("agent") == 1
+
+
+def test_entities_and_scope():
+    found = memory.entities_in("Deploy script lives in D:/proj")
+    assert "D:/proj" in found or any("proj" in entity for entity in found)
+    assert memory.scope_for("opencode", "Working directory: D:\\proj") == ("project", "D:\\proj")
+    assert memory.scope_for("opencode", "no folder here") == ("agent", "opencode")

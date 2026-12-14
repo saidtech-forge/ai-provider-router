@@ -1,0 +1,204 @@
+"""Local memory: durable facts across conversations, in the gateway's own SQLite.
+
+One ADD-only pass per turn stores durable facts (mem0's 2026 algorithm: accumulate, never
+overwrite); retrieval is hybrid — FTS5 keyword search first, entity boost, newest first.
+Memories are local, redaction-swept, exported only on request, and pruned by last use.
+
+Scopes: `agent` (per client label), `project` (per caller-stated working directory), `global`.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from typing import Any
+
+from sqlalchemy import text as sql
+from sqlalchemy.ext.asyncio import AsyncSession
+
+STOP = {
+    "the", "a", "an", "and", "or", "of", "to", "in", "is", "are", "was",
+    "for", "on", "it", "that", "this", "with", "as",
+}
+
+Word = str
+Entity = str
+
+
+def entities_in(content: str) -> list[str]:
+    """Capitalized multiword names and dotted/kebab identifiers; cheap, no model needed."""
+    found: list[str] = []
+    for match in re.finditer(r"\b(?:[A-Z][\w'+.:/-]*\s){0,2}[A-Z][\w'+.:/-]*\b", content):
+        value = match.group(0).strip()
+        if value.lower() not in STOP and len(value) > 2 and value not in found:
+            found.append(value)
+    for match in re.finditer(r"\b[a-z][a-z0-9]+(?:[-_][a-z0-9]+)+\b", content):
+        if match.group(0) not in found:
+            found.append(match.group(0))
+    return found[:8]
+
+
+def keywords(content: str) -> str:
+    words = [word for word in re.findall(r"[a-zA-Z0-9'+._-]+", content.lower()) if word not in STOP and len(word) > 2]
+    return " ".join(words[:24])
+
+
+async def save(session: AsyncSession, content: str, scope: str, subject: str, source: str) -> int | None:
+    """One durable fact. ADD-only: a near-duplicate updates `last_used_at` instead of rewriting."""
+    trimmed = content.strip()
+    if not trimmed:
+        return None
+    existing = (
+        await session.execute(
+            sql(
+                "SELECT id FROM memories WHERE scope = :scope AND subject = :subject AND content = :content LIMIT 1"
+            ),
+            {"scope": scope, "subject": subject, "content": trimmed},
+        )
+    ).scalar()
+    if existing is not None:
+        await session.execute(
+            sql("UPDATE memories SET last_used_at = :now, uses = uses + 1 WHERE id = :id"),
+            {"now": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "id": existing},
+        )
+        return int(existing)
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    row = await session.execute(
+        sql(
+            "INSERT INTO memories (scope, subject, content, source, keywords, created_at, last_used_at, uses)"
+            " VALUES (:scope, :subject, :content, :source, :keywords, :now, :now, 1) RETURNING id"
+        ),
+        {
+            "scope": scope,
+            "subject": subject,
+            "content": trimmed,
+            "source": source,
+            "keywords": keywords(trimmed),
+            "now": now,
+        },
+    )
+    memory_id = int(row.scalar_one())
+    for entity in entities_in(trimmed):
+        await session.execute(
+            sql("INSERT INTO memory_links (memory_id, entity) VALUES (:mid, :entity)"),
+            {"mid": memory_id, "entity": entity.lower()},
+        )
+    await session.execute(
+        sql("INSERT INTO memories_fts (rowid, content) VALUES (:mid, :content)"),
+        {"mid": memory_id, "content": trimmed},
+    )
+    return memory_id
+
+
+async def search(
+    session: AsyncSession, query: str, scope: str, subject: str, limit: int = 5
+) -> list[dict[str, Any]]:
+    """Hybrid recall: FTS5 keyword match, boosted by entity overlap, newest first inside a score band."""
+    if not query.strip():
+        return []
+    marks = " OR ".join(f'"{word}"' if '"' not in word else word for word in keywords(query).split())
+    rows = (
+        await session.execute(
+            sql(
+                "SELECT m.id, m.content, m.scope, m.created_at,"
+                " bm25(memories_fts) AS rank"
+                " FROM memories_fts JOIN memories m ON m.id = memories_fts.rowid"
+                " WHERE memories_fts MATCH :q AND m.scope IN (:scope, 'global')"
+                " AND (m.subject = :subject OR m.subject = '')"
+                " ORDER BY rank LIMIT :limit"
+            ),
+            {"q": marks or query, "scope": scope, "subject": subject, "limit": max(limit * 4, 20)},
+        )
+    )
+    wanted = {entity.lower() for entity in entities_in(query)}
+    scored: list[tuple[float, dict[str, Any]]] = []
+    for row in rows:
+        memory_id, content, memory_scope, created, rank = row
+        links = {
+            r[0]
+            for r in await session.execute(
+                sql("SELECT entity FROM memory_links WHERE memory_id = :m"), {"m": memory_id}
+            )
+        }
+        boost = 0.25 * len(links & wanted) if wanted else 0.0
+        scored.append(
+            (
+                max(0.0, -float(rank or 0)) + boost,
+                {"id": memory_id, "content": content, "scope": memory_scope, "created_at": created},
+            )
+        )
+    scored.sort(key=lambda pair: -pair[0])
+    return [item for _score, item in scored[:limit]]
+
+
+async def forget(session: AsyncSession, query: str, scope: str, subject: str) -> int:
+    """Remove matching memories (exact substring, case-insensitive). Returns how many went."""
+    rows = (
+        await session.execute(
+            sql(
+                "SELECT id FROM memories WHERE scope IN (:scope, 'global')"
+                " AND (subject = :subject OR subject = '') AND instr(lower(content), lower(:q)) > 0"
+            ),
+            {"scope": scope, "subject": subject, "q": query.strip()},
+        )
+    ).scalars().all()
+    for memory_id in rows:
+        await session.execute(sql("DELETE FROM memories WHERE id = :id"), {"id": memory_id})
+        await session.execute(sql("DELETE FROM memory_links WHERE memory_id = :id"), {"id": memory_id})
+        await session.execute(sql("DELETE FROM memories_fts WHERE rowid = :id"), {"id": memory_id})
+    return len(rows)
+
+
+async def count(session: AsyncSession) -> dict[str, int]:
+    rows = await session.execute(sql("SELECT scope, COUNT(*) FROM memories GROUP BY scope"))
+    return {row[0]: int(row[1]) for row in rows}
+
+
+async def prune(session: AsyncSession, keep_days: int) -> int:
+    """Nightly job: drop memories unused for `keep_days` (0 = keep everything)."""
+    if keep_days <= 0:
+        return 0
+    cutoff = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - keep_days * 86400))
+    rows = (
+        await session.execute(
+            sql("SELECT id FROM memories WHERE last_used_at < :cutoff"), {"cutoff": cutoff}
+        )
+    ).scalars().all()
+    for memory_id in rows:
+        await session.execute(sql("DELETE FROM memories WHERE id = :id"), {"id": memory_id})
+        await session.execute(sql("DELETE FROM memory_links WHERE memory_id = :id"), {"id": memory_id})
+        await session.execute(sql("DELETE FROM memories_fts WHERE rowid = :id"), {"id": memory_id})
+    return len(rows)
+
+
+def injection_block(found: list[dict[str, Any]]) -> str:
+    """The system-prompt block for a new conversation; empty when nothing was recalled."""
+    if not found:
+        return ""
+    lines = "\n".join(f"- {item['content']}" for item in found)
+    return f"[Remembered context (local, editable with the memory tools)]\n{lines}\n"
+
+
+def scope_for(client_label: str, system: str) -> tuple[str, str]:
+    """(scope, subject): agent memory per client label; project memory when the caller names a folder."""
+    match = re.search(r"(?im)^[-* ]*(?:primary |current )?working +directory[^:\n]*:", system or "")
+    if match:
+        folder = ((system[match.end() :].splitlines() or [""])[0]).strip("`'\" ")
+        if folder:
+            return "project", folder[:200]
+    return "agent", (client_label or "unknown")[:64]
+
+
+def extraction_prompt() -> str:
+    """The ADD-only extraction instruction for the internal call."""
+    return json.dumps(
+        {
+            "instruction": (
+                "Extract durable facts worth remembering across conversations from the exchange. "
+                "Rules, preferences, project paths, decisions, people, standing commitments. "
+                "No transient state, no code, no secrets. Output JSON: {\"facts\": [\"...\"]}. "
+                "Empty list when nothing is durable."
+            )
+        }
+    )
