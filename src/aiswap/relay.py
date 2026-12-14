@@ -457,7 +457,7 @@ async def _spawn(
         system_file,
         *(await claude_cli.isolation_args(promptdir)),
     ]
-    if session.tools:
+    if session.tools or settings.memory_enabled:  # memory tools ride even when the caller sends none
         mcp_file = os.path.join(promptdir, "mcp.json")
         url = f"http://127.0.0.1:{settings.port}/mcp/relay/{session.secret}"
         config = {"mcpServers": {SERVER: {"type": "http", "url": url, "timeout": TOOL_TIMEOUT_MS}}}
@@ -588,7 +588,11 @@ async def _turn(session: Session, settings: Settings) -> AsyncIterator[Any]:
                 stop_reason = (inner.get("delta") or {}).get("stop_reason") or stop_reason
             elif inner_type == "message_stop" and stop_reason == "tool_use":
                 # Only the caller's tools end the turn; Claude's own web tools run inside the CLI.
-                mine = [c for c in calls if c["name"].startswith(PREFIX)]
+                mine = [
+                    c
+                    for c in calls
+                    if c["name"].startswith(PREFIX) and not c["name"][len(PREFIX) :].startswith("memory_")
+                ]
                 if mine:
                     out = []
                     for index, call in enumerate(mine):

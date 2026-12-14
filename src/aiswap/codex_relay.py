@@ -553,6 +553,8 @@ async def _turn(session: Session, settings: Settings) -> AsyncIterator[Any]:
                     continue
                 name = str(item.get("tool") or "")
                 name = name.removeprefix(f"{SERVER}__")  # codex qualifies MCP tools as <server>__<tool>
+                if name.startswith("memory_"):
+                    continue  # gateway-side memory resolves itself; the turn keeps streaming
                 arguments = item.get("arguments")
                 raw_arguments = (
                     arguments if isinstance(arguments, str) else json.dumps(arguments, separators=(",", ":"))

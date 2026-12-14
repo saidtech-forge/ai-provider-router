@@ -143,6 +143,14 @@ def serve(
 
     session_factory, settings = asyncio.run(_prepare())
     effective_port = port or settings.port
+    if port is not None and port != settings.port:  # the relays build MCP URLs from settings.port
+        async def _persist_port() -> None:
+            async with _sessionmaker()() as session:
+                await set_setting(session, "port", port)
+                await session.commit()
+
+        asyncio.run(_persist_port())
+        settings = asyncio.run(_load_settings())
     state = AppState(session_factory, settings, static_dir=Path(__file__).parent / "static")
     application = create_app(state, scan_on_start=not no_jobs, enable_jobs=not no_jobs)
 
