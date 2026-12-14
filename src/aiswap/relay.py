@@ -461,6 +461,8 @@ async def _spawn(account: Account, payload: dict[str, Any], settings: Settings, 
         await asyncio.to_thread(Path(mcp_file).write_text, json.dumps(config), "utf-8")
         args += ["--mcp-config", mcp_file]
         allowed.append(f"{PREFIX}*")
+        if settings.memory_enabled:
+            allowed.append("memory_*")
     if allowed:
         args += ["--allowedTools", ",".join(allowed)]
     level = effort(payload)
@@ -712,7 +714,52 @@ async def complete(account: Account, payload: dict[str, Any], settings: Settings
 # ---- MCP endpoint (JSON-RPC over HTTP, the CLI is the only client) -------------------------------
 
 
-async def handle_mcp(secret: str, message: dict[str, Any]) -> dict[str, Any] | None:
+MEMORY_TOOLS = [
+    {
+        "name": "memory_save",
+        "description": "Remember a durable fact for later conversations (rules, paths, decisions).",
+        "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+    },
+    {
+        "name": "memory_search",
+        "description": "Recall saved facts matching a query, best first.",
+        "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+    },
+    {
+        "name": "memory_forget",
+        "description": "Remove saved facts matching a query.",
+        "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+    },
+]
+
+
+async def _memory_tool(
+    session_factory: Any, settings: Any, session: Session, name: str, arguments: dict[str, Any]
+) -> str:
+    from aiswap import memory as memory_mod  # noqa: PLC0415
+
+    async with session_factory() as db:
+        scope, subject = "agent", f"acct-{session.account_id}"
+        if name == "memory_save":
+            await memory_mod.save(db, str(arguments.get("text") or ""), scope, subject, "tool")
+            await db.commit()
+            return "saved"
+        if name == "memory_search":
+            found = await memory_mod.search(db, str(arguments.get("query") or ""), scope, subject)
+            return "\n".join(f"- {item['content']}" for item in found) or "(nothing recalled)"
+        if name == "memory_forget":
+            removed = await memory_mod.forget(db, str(arguments.get("query") or ""), scope, subject)
+            await db.commit()
+            return f"removed {removed}"
+    return f"unknown memory tool {name}"
+
+
+async def handle_mcp(
+    secret: str,
+    message: dict[str, Any],
+    session_factory: Any = None,
+    settings: Any = None,
+) -> dict[str, Any] | None:
     """One JSON-RPC message from the CLI; None for notifications."""
     method = message.get("method")
     msg_id = message.get("id")
@@ -730,11 +777,15 @@ async def handle_mcp(secret: str, message: dict[str, Any]) -> dict[str, Any] | N
             "serverInfo": {"name": "aiswap-relay", "version": "1"},
         }
     elif method == "tools/list":
-        result = {"tools": session.tools}
+        result = {"tools": [*session.tools, *(MEMORY_TOOLS if settings and settings.memory_enabled else [])]}
     elif method == "tools/call":
         params = message.get("params") or {}
+        name = str(params.get("name", ""))
         try:
-            text = await mcp_call(secret, str(params.get("name", "")), params.get("arguments") or {})
+            if name.startswith("memory_") and settings and settings.memory_enabled and session_factory:
+                text = await _memory_tool(session_factory, settings, session, name, params.get("arguments") or {})
+            else:
+                text = await mcp_call(secret, name, params.get("arguments") or {})
             result = {"content": [{"type": "text", "text": text}], "isError": False}
         except (ConnectionError, TimeoutError) as exc:
             result = {"content": [{"type": "text", "text": f"tool unavailable: {exc}"}], "isError": True}
