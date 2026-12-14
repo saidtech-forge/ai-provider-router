@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, field_validator
 from sqlalchemy import delete, func, select
+from sqlalchemy import text as sql_text
 
 from aiswap import backup, catalog, chatgpt, groups, ledger, secrets
 from aiswap import cooldown as cooldown_mod
@@ -25,6 +26,7 @@ from aiswap.models import (
     CatalogEntry,
     CatalogSync,
     Cooldown,
+    Memory,
     ModelGroup,
     ModelGroupAlias,
     ModelGroupEntry,
@@ -979,6 +981,10 @@ def _settings_view(settings: Settings) -> dict[str, Any]:
         "cache_ttl_1h": settings.cache_ttl_1h,
         "reuse_minutes": settings.reuse_minutes,
         "small_model": settings.small_model,
+        "optimizer_enabled": settings.optimizer_enabled,
+        "memory_enabled": settings.memory_enabled,
+        "memory_extraction": settings.memory_extraction,
+        "memory_retention_days": settings.memory_retention_days,
     }
 
 
@@ -1015,6 +1021,53 @@ async def patch_settings(request: Request, body: SettingsIn) -> dict[str, Any] |
         await session.commit()
         state.settings = await Settings.load(session)
     return _settings_view(state.settings)
+
+
+@router.get("/memory")
+async def list_memory(request: Request, q: str | None = None) -> dict[str, Any]:
+    """The local memory store: counts per scope, and a search (or the newest entries)."""
+    from aiswap import memory as memory_mod  # noqa: PLC0415
+
+    state = _state(request)
+    async with state.session_factory() as session:
+        counts = await memory_mod.count(session)
+        if q:
+            found = await memory_mod.search(session, q, "all", "")  # every scope and subject
+            rows = found
+        else:
+            result = await session.execute(
+                select(Memory).order_by(Memory.last_used_at.desc()).limit(50)
+            )
+            rows = [
+                {
+                    "id": m.id,
+                    "scope": m.scope,
+                    "subject": m.subject,
+                    "content": m.content,
+                    "last_used_at": m.last_used_at,
+                }
+                for m in result.scalars().all()
+            ]
+    return {"counts": counts, "memories": rows}
+
+
+@router.delete("/memory", response_model=None)
+async def forget_memory(request: Request, q: str | None = None) -> dict[str, Any]:
+    """Forget matching memories (q) or clear the store entirely."""
+    from aiswap import memory as memory_mod  # noqa: PLC0415
+
+    state = _state(request)
+    async with state.session_factory() as session:
+        if q:
+            removed = await memory_mod.forget(session, q, "all", "")
+        else:
+            removed = int((await session.execute(sql_text("SELECT COUNT(*) FROM memories"))).scalar() or 0)
+            await session.execute(sql_text("DELETE FROM memories"))
+            await session.execute(sql_text("DELETE FROM memory_links"))
+            await session.execute(sql_text("DELETE FROM memories_fts"))
+        await audit(session, "dashboard", "memory.forget", f"q={q or 'all'}", f"removed {removed}")
+        await session.commit()
+    return {"removed": removed}
 
 
 @router.post("/catalog/refresh")

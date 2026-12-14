@@ -61,6 +61,20 @@ export interface Cooldown {
   reason: string
 }
 
+export interface MemoryItem {
+  id: number
+  scope: string
+  subject?: string
+  content: string
+  last_used_at?: string
+  created_at?: string
+}
+
+export interface MemoryView {
+  counts: Record<string, number>
+  memories: MemoryItem[]
+}
+
 export interface StatusResponse {
   version: string
   proxy_up: boolean
@@ -181,6 +195,10 @@ export interface Settings {
   cache_ttl_1h?: boolean
   reuse_minutes?: number
   small_model?: string
+  optimizer_enabled?: boolean
+  memory_enabled?: boolean
+  memory_extraction?: boolean
+  memory_retention_days?: number
 }
 
 export interface PlanWindow {

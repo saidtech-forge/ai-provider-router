@@ -98,19 +98,30 @@ async def search(
     if not query.strip():
         return []
     marks = " OR ".join(f'"{word}"' if '"' not in word else word for word in keywords(query).split())
-    rows = (
-        await session.execute(
-            sql(
-                "SELECT m.id, m.content, m.scope, m.created_at,"
-                " bm25(memories_fts) AS rank"
-                " FROM memories_fts JOIN memories m ON m.id = memories_fts.rowid"
-                " WHERE memories_fts MATCH :q AND m.scope IN (:scope, 'global')"
-                " AND (m.subject = :subject OR m.subject = '')"
-                " ORDER BY rank LIMIT :limit"
-            ),
-            {"q": marks or query, "scope": scope, "subject": subject, "limit": max(limit * 4, 20)},
+    if scope == "all":  # the dashboard: every scope and subject
+        rows = (
+            await session.execute(
+                sql(
+                    "SELECT m.id, m.content, m.scope, m.created_at, bm25(memories_fts) AS rank"
+                    " FROM memories_fts JOIN memories m ON m.id = memories_fts.rowid"
+                    " WHERE memories_fts MATCH :q ORDER BY rank LIMIT :limit"
+                ),
+                {"q": marks or query, "limit": max(limit * 4, 20)},
+            )
         )
-    )
+    else:
+        rows = (
+            await session.execute(
+                sql(
+                    "SELECT m.id, m.content, m.scope, m.created_at, bm25(memories_fts) AS rank"
+                    " FROM memories_fts JOIN memories m ON m.id = memories_fts.rowid"
+                    " WHERE memories_fts MATCH :q AND m.scope IN (:scope, 'global')"
+                    " AND (m.subject = :subject OR m.subject = '')"
+                    " ORDER BY rank LIMIT :limit"
+                ),
+                {"q": marks or query, "scope": scope, "subject": subject, "limit": max(limit * 4, 20)},
+            )
+        )
     wanted = {entity.lower() for entity in entities_in(query)}
     scored: list[tuple[float, dict[str, Any]]] = []
     for row in rows:
@@ -134,15 +145,23 @@ async def search(
 
 async def forget(session: AsyncSession, query: str, scope: str, subject: str) -> int:
     """Remove matching memories (exact substring, case-insensitive). Returns how many went."""
-    rows = (
-        await session.execute(
-            sql(
-                "SELECT id FROM memories WHERE scope IN (:scope, 'global')"
-                " AND (subject = :subject OR subject = '') AND instr(lower(content), lower(:q)) > 0"
-            ),
-            {"scope": scope, "subject": subject, "q": query.strip()},
-        )
-    ).scalars().all()
+    if scope == "all":  # the dashboard: every scope and subject
+        rows = (
+            await session.execute(
+                sql("SELECT id FROM memories WHERE instr(lower(content), lower(:q)) > 0"),
+                {"q": query.strip()},
+            )
+        ).scalars().all()
+    else:
+        rows = (
+            await session.execute(
+                sql(
+                    "SELECT id FROM memories WHERE scope IN (:scope, 'global')"
+                    " AND (subject = :subject OR subject = '') AND instr(lower(content), lower(:q)) > 0"
+                ),
+                {"scope": scope, "subject": subject, "q": query.strip()},
+            )
+        ).scalars().all()
     for memory_id in rows:
         await session.execute(sql("DELETE FROM memories WHERE id = :id"), {"id": memory_id})
         await session.execute(sql("DELETE FROM memory_links WHERE memory_id = :id"), {"id": memory_id})

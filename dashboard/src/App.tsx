@@ -4,6 +4,7 @@ import { Accounts } from './pages/Accounts'
 import { Catalog } from './pages/Catalog'
 import { Groups } from './pages/Groups'
 import { Clients } from './pages/Clients'
+import { Memory } from './pages/Memory'
 import { Notifications } from './pages/Notifications'
 import { Pools } from './pages/Pools'
 import { Settings } from './pages/Settings'
@@ -24,6 +25,8 @@ function ActivePage() {
       return <Groups />
     case 'usage':
       return <Usage />
+    case 'memory':
+      return <Memory />
     case 'notifications':
       return <Notifications />
     case 'clients':

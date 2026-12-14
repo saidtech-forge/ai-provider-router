@@ -12,6 +12,7 @@ import type {
   LoginStatus,
   Notification,
   Pool,
+  MemoryView,
   Settings,
   StatusResponse,
   Subscription,
@@ -161,6 +162,9 @@ export const api = {
     return request<UsageEventsResponse>(`/api/usage/events${suffix ? `?${suffix}` : ''}`)
   },
   notifications: () => request<Notification[]>('/api/notifications'),
+  memory: (q?: string) => request<MemoryView>(`/api/memory${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+  forgetMemory: (q?: string) =>
+    request<{ removed: number }>(`/api/memory${q ? `?q=${encodeURIComponent(q)}` : ''}`, { method: 'DELETE' }),
   readNotifications: (ids: string[]) =>
     request<void>('/api/notifications/read', { method: 'POST', body: json({ ids }) }),
   caps: () => request<Record<string, CapPut>>('/api/caps'),

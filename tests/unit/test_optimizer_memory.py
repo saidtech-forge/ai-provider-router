@@ -213,6 +213,23 @@ async def test_extraction_saves_facts(engine, mock_server, monkeypatch):
         found = await memory.search(check, "deploy script", "project", "D:\\proj")
     assert found and "ops/deploy.ps1" in found[0]["content"]
 
+async def test_memory_api_endpoints(app_client, session):
+    client, _sm = app_client
+    await memory.save(session, "The deploy script lives in ops/deploy.ps1", "project", "D:/proj", "manual")
+    await session.commit()
+    listing = await client.get("/api/memory")
+    assert listing.status_code == 200
+    body = listing.json()
+    assert body["counts"].get("project") == 1
+    assert any("ops/deploy.ps1" in m["content"] for m in body["memories"])
+    found = (await client.get("/api/memory", params={"q": "deploy script"})).json()
+    assert any("ops/deploy.ps1" in m["content"] for m in found["memories"])
+    removed = (await client.delete("/api/memory", params={"q": "deploy script"})).json()
+    assert removed["removed"] == 1
+    cleared = (await client.get("/api/memory")).json()
+    assert cleared["counts"].get("project", 0) == 0
+
+
 def test_entities_and_scope():
     found = memory.entities_in("Deploy script lives in D:/proj")
     assert "D:/proj" in found or any("proj" in entity for entity in found)

@@ -170,6 +170,30 @@ export function Settings() {
                 <span className="block text-[11px] text-dim">{t('settings.cache_hour_hint')}</span>
               </span>
             </label>
+            <label className="flex items-start gap-2 text-[12px] text-fg">
+              <input
+                type="checkbox"
+                data-testid="s-memory"
+                checked={form.memory_enabled ?? false}
+                onChange={(e) => setForm({ ...form, memory_enabled: e.target.checked })}
+              />
+              <span>
+                {t('settings.memory')}
+                <span className="block text-[11px] text-dim">{t('settings.memory_hint')}</span>
+              </span>
+            </label>
+            <label className="flex items-start gap-2 text-[12px] text-fg">
+              <input
+                type="checkbox"
+                data-testid="s-memory-extraction"
+                checked={form.memory_extraction ?? false}
+                onChange={(e) => setForm({ ...form, memory_extraction: e.target.checked })}
+              />
+              <span>
+                {t('settings.memory_extraction')}
+                <span className="block text-[11px] text-dim">{t('settings.memory_extraction_hint')}</span>
+              </span>
+            </label>
             <div>
               <label className={labelCls} htmlFor="s-reuse">{t('settings.reuse')}</label>
               <input
