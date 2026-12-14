@@ -28,9 +28,15 @@ DEFAULTS: dict[str, Any] = {
     "reuse_minutes": 10,  # an identical tool-less request inside this window gets the earlier answer back; 0 = off
     "small_model": "",  # model for side tasks such as titles and summaries; empty = the cheapest flat-rate one
     "paused": False,  # the owner paused the proxy from the tray; requests are refused until resumed
+    "optimizer_enabled": False,  # context optimizer: clear old tool results / stale reasoning
+    "optimizer_trigger_input_tokens": 40_000,
+    "optimizer_keep_tool_uses": 5,
+    "optimizer_clear_at_least_tokens": 5_000,
+    "memory_enabled": False,  # local memory: store + recall across conversations (opt-in)
+    "memory_retention_days": 0,  # 0 = keep everything
 }
 
-BOOL_SETTINGS = ("plan_web_tools", "cache_ttl_1h", "paused")
+BOOL_SETTINGS = ("plan_web_tools", "cache_ttl_1h", "paused", "optimizer_enabled", "memory_enabled")
 
 
 @dataclass(frozen=True)
@@ -50,6 +56,12 @@ class Settings:
     reuse_minutes: int = DEFAULTS["reuse_minutes"]
     small_model: str = DEFAULTS["small_model"]
     paused: bool = DEFAULTS["paused"]
+    optimizer_enabled: bool = DEFAULTS["optimizer_enabled"]
+    optimizer_trigger_input_tokens: int = DEFAULTS["optimizer_trigger_input_tokens"]
+    optimizer_keep_tool_uses: int = DEFAULTS["optimizer_keep_tool_uses"]
+    optimizer_clear_at_least_tokens: int = DEFAULTS["optimizer_clear_at_least_tokens"]
+    memory_enabled: bool = DEFAULTS["memory_enabled"]
+    memory_retention_days: int = DEFAULTS["memory_retention_days"]
 
     @staticmethod
     def _coerce(key: str, value: Any) -> Any:  # type: ignore[misc]  # noqa: PLR0911

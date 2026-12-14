@@ -261,6 +261,17 @@ class ChainRunner:
                 entry = next((e for e in entries if e.account_id == account.id), None)
                 attempt_model = (getattr(entry, "model_id", None) or model)
                 attempt = payload if attempt_model == model else {**payload, "model": attempt_model}
+                if self.settings.optimizer_enabled:  # never on a relay-matched conversation
+                    from aiswap import optimizer  # noqa: PLC0415
+
+                    optimizer.optimize_payload(
+                        attempt,
+                        enabled=True,
+                        trigger_input_tokens=self.settings.optimizer_trigger_input_tokens,
+                        keep_tool_uses=self.settings.optimizer_keep_tool_uses,
+                        keep_thinking_turns=1,
+                        clear_at_least_tokens=self.settings.optimizer_clear_at_least_tokens,
+                    )
                 api_key = await self._api_key_for(session, account)
                 if api_key is None:
                     reasons.append(f"{account.label}: missing credential")
@@ -375,6 +386,17 @@ class ChainRunner:
                 entry = next((e for e in entries if e.account_id == account.id), None)
                 attempt_model = (getattr(entry, "model_id", None) or model)
                 attempt = payload if attempt_model == model else {**payload, "model": attempt_model}
+                if self.settings.optimizer_enabled:  # never on a relay-matched conversation
+                    from aiswap import optimizer  # noqa: PLC0415
+
+                    optimizer.optimize_payload(
+                        attempt,
+                        enabled=True,
+                        trigger_input_tokens=self.settings.optimizer_trigger_input_tokens,
+                        keep_tool_uses=self.settings.optimizer_keep_tool_uses,
+                        keep_thinking_turns=1,
+                        clear_at_least_tokens=self.settings.optimizer_clear_at_least_tokens,
+                    )
                 api_key = await self._api_key_for(session, account)
                 if api_key is None:
                     reasons.append(f"{account.label}: missing credential")
