@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from tests.conftest import TOKEN
+
 from aiswap import memory, optimizer
 
 LONG = "x" * 200  # ~50 estimated tokens per result
@@ -74,7 +76,70 @@ def test_idempotent_second_pass_is_a_noop():
     assert out["optimizer_cleared_tokens"] == first
 
 
-async def test_memory_save_search_forget(engine):
+SECRET = "mtest" + "-relay-secret"  # noqa: S105 — a fixture handle, not a credential
+SECRET2 = "mtest2" + "-relay-secret"  # noqa: S105
+
+
+async def test_memory_tools_served_through_the_relay_mcp(engine, monkeypatch):
+    """memory_enabled adds the memory tools to the relay's MCP surface and they work."""
+    from aiswap import db as adb
+    from aiswap import relay
+    from aiswap.config import Settings
+    from aiswap.db import init_db
+
+    await init_db(engine)
+    settings = Settings(proxy_token_hash=TOKEN, memory_enabled=True)
+    session_obj = relay.Session(
+        secret=SECRET, account_id=1, shape=(), tools=[{"name": "ping", "description": "", "inputSchema": {}}]
+    )
+    relay.SESSIONS[SECRET] = session_obj
+    sm = adb.make_sessionmaker(engine)
+    listed = await relay.handle_mcp(SECRET, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, sm, settings)
+    names = [t["name"] for t in listed["result"]["tools"]]
+    assert "ping" in names and "memory_save" in names and "memory_search" in names
+    saved = await relay.handle_mcp(
+        SECRET,
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "memory_save", "arguments": {"text": "Deploy script lives in ops/deploy.ps1"}},
+        },
+        sm,
+        settings,
+    )
+    assert saved["result"]["isError"] is False
+    found = await relay.handle_mcp(
+        SECRET,
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "memory_search", "arguments": {"query": "deploy script"}},
+        },
+        sm,
+        settings,
+    )
+    assert "ops/deploy.ps1" in found["result"]["content"][0]["text"]
+    relay._close(session_obj)
+
+
+async def test_memory_tools_hidden_when_disabled(engine):
+    from aiswap import db as adb
+    from aiswap import relay
+    from aiswap.config import Settings
+    from aiswap.db import init_db
+
+    await init_db(engine)
+    settings = Settings(proxy_token_hash=TOKEN, memory_enabled=False)
+    session_obj = relay.Session(secret=SECRET2, account_id=1, shape=(), tools=[])
+    relay.SESSIONS[SECRET2] = session_obj
+    listed = await relay.handle_mcp(
+        SECRET2, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, adb.make_sessionmaker(engine), settings
+    )
+    assert not [t for t in listed["result"]["tools"] if t["name"].startswith("memory_")]
+    relay._close(session_obj)
+
     from aiswap.db import init_db
 
     await init_db(engine)

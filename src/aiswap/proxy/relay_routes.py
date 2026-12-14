@@ -38,10 +38,14 @@ async def relay_post(secret: str, request: Request) -> Response:
     if not _local(request) or secret not in relay.SESSIONS:
         return JSONResponse({"error": "not found"}, status_code=404)
     body: Any = await request.json()
+    gateway = request.app.state.gateway
     if isinstance(body, list):
-        replies = [r for r in [await relay.handle_mcp(secret, m) for m in body] if r is not None]
+        replies = [
+            r for r in [await relay.handle_mcp(secret, m, gateway.session_factory, gateway.settings) for m in body]
+            if r is not None
+        ]
         return JSONResponse(replies) if replies else Response(status_code=202)
-    reply = await relay.handle_mcp(secret, body)
+    reply = await relay.handle_mcp(secret, body, gateway.session_factory, gateway.settings)
     return JSONResponse(reply) if reply is not None else Response(status_code=202)
 
 
