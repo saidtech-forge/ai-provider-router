@@ -198,6 +198,7 @@ export interface Settings {
   optimizer_enabled?: boolean
   memory_enabled?: boolean
   memory_extraction?: boolean
+  memory_embedding?: string
   memory_retention_days?: number
 }
 

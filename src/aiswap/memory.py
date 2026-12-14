@@ -90,11 +90,17 @@ async def save(session: AsyncSession, content: str, scope: str, subject: str, so
     )
     return memory_id
 
-
 async def search(
-    session: AsyncSession, query: str, scope: str, subject: str, limit: int = 5
+    session: AsyncSession,
+    query: str,
+    scope: str,
+    subject: str,
+    limit: int = 5,
+    session_factory: Any = None,
+    settings: Any = None,
 ) -> list[dict[str, Any]]:
-    """Hybrid recall: FTS5 keyword match, boosted by entity overlap, newest first inside a score band."""
+    """Hybrid recall: FTS5 keyword match boosted by entity overlap, plus a semantic blend when
+    embeddings are enabled (query and content vectors through the pooled embedding model)."""
     if not query.strip():
         return []
     marks = " OR ".join(f'"{word}"' if '"' not in word else word for word in keywords(query).split())
@@ -124,6 +130,7 @@ async def search(
         )
     wanted = {entity.lower() for entity in entities_in(query)}
     scored: list[tuple[float, dict[str, Any]]] = []
+    by_id: dict[int, dict[str, Any]] = {}
     for row in rows:
         memory_id, content, memory_scope, created, rank = row
         links = {
@@ -133,14 +140,52 @@ async def search(
             )
         }
         boost = 0.25 * len(links & wanted) if wanted else 0.0
-        scored.append(
-            (
-                max(0.0, -float(rank or 0)) + boost,
-                {"id": memory_id, "content": content, "scope": memory_scope, "created_at": created},
-            )
-        )
+        keyword_item: dict[str, Any] = {
+            "id": memory_id, "content": content, "scope": memory_scope, "created_at": created,
+        }
+        by_id[memory_id] = keyword_item
+        scored.append((max(0.0, -float(rank or 0)) + boost, keyword_item))
+    if session_factory is not None and settings is not None and settings.memory_embedding:
+        qvec = await embed(session_factory, settings, query)
+        if qvec:
+            embedding_rows = (
+                await session.execute(sql("SELECT id, embedding FROM memories WHERE embedding IS NOT NULL"))
+            ).all()
+            for memory_id, raw in embedding_rows:
+                try:
+                    vec = json.loads(raw)
+                except (ValueError, TypeError):
+                    continue
+                fetched = by_id.get(memory_id)
+                item: dict[str, Any] | None = fetched
+                if item is None:
+                    if scope != "all" and not _subject_match(session, memory_id, scope, subject):
+                        continue
+                    memo_row = (
+                        await session.execute(
+                            sql("SELECT content, scope, created_at FROM memories WHERE id = :m"), {"m": memory_id}
+                        )
+                    ).first()
+                    if memo_row is None or not memo_row[0]:
+                        continue
+                    item = {"id": memory_id, "content": memo_row[0], "scope": memo_row[1], "created_at": memo_row[2]}
+                    by_id[memory_id] = item
+                semantic = 0.75 * max(0.0, cosine(qvec, vec))
+                existing = next((s for s, it in scored if it["id"] == memory_id), None)
+                if existing is not None:
+                    scored = [(s + semantic, it) if it["id"] == memory_id else (s, it) for s, it in scored]
+                else:
+                    scored.append((semantic, item))
     scored.sort(key=lambda pair: -pair[0])
     return [item for _score, item in scored[:limit]]
+
+async def _subject_match(session: AsyncSession, memory_id: int, scope: str, subject: str) -> bool:
+    row = (
+        await session.execute(
+            sql("SELECT scope, subject FROM memories WHERE id = :m"), {"m": memory_id}
+        )
+    ).first()
+    return row is not None and (row[0] in (scope, "global")) and (row[1] in (subject, ""))
 
 
 async def forget(session: AsyncSession, query: str, scope: str, subject: str) -> int:
@@ -191,6 +236,68 @@ async def prune(session: AsyncSession, keep_days: int) -> int:
     return len(rows)
 
 
+def cosine(a: list[float], b: list[float]) -> float:
+    """Pure-python cosine; an embedding dimension mismatch scores 0."""
+    if not a or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b, strict=False))
+    na = sum(x * x for x in a) ** 0.5
+    nb = sum(x * x for x in b) ** 0.5
+    return dot / (na * nb) if na and nb else 0.0
+
+
+async def embed(session_factory: Any, settings: Any, content: str) -> list[float] | None:
+    """One embedding vector through the first active API-key account; None when off or unavailable."""
+    import litellm  # noqa: PLC0415
+    from sqlalchemy import select as sa_select  # noqa: PLC0415
+
+    from aiswap import secrets  # noqa: PLC0415
+    from aiswap.models import Account  # noqa: PLC0415
+
+    if not settings.memory_embedding:
+        return None
+    async with session_factory() as session:
+        account = (
+            await session.execute(
+                sa_select(Account)
+                .where(Account.kind == "api_key", Account.state.not_in(("unverified", "disabled", "unsupported")))
+                .order_by(Account.id)
+            )
+        ).scalars().first()
+        if account is None:
+            return None
+        refs = json.loads(account.secret_refs or "{}")
+        api_key = secrets.get_secret(refs["api_key"]) if refs.get("api_key") else None
+    if not api_key:
+        return None
+    try:
+        response = await litellm.aembedding(
+            model=settings.memory_embedding,
+            input=[content[:4000]],
+            api_key=api_key,
+            base_url=account.base_url_override or None,
+            timeout=30,
+        )
+        return [float(x) for x in response.data[0]["embedding"]]
+    except Exception:  # noqa: BLE001 — embeddings are an enhancement, never a dependency
+        return None
+
+
+async def attach_embedding(session_factory: Any, settings: Any, memory_id: int, content: str) -> None:
+    """Best-effort: store the vector for one memory row."""
+    from sqlalchemy import text as sql_text  # noqa: PLC0415
+
+    vector = await embed(session_factory, settings, content)
+    if not vector:
+        return
+    async with session_factory() as session:
+        await session.execute(
+            sql_text("UPDATE memories SET embedding = :e WHERE id = :id"),
+            {"e": json.dumps(vector), "id": memory_id},
+        )
+        await session.commit()
+
+
 def injection_block(found: list[dict[str, Any]]) -> str:
     """The system-prompt block for a new conversation; empty when nothing was recalled."""
     if not found:
@@ -207,7 +314,9 @@ async def inject_block(
         return ""
     scope, subject = scope_for(client_label, system)
     async with session_factory() as session:
-        found = await search(session, system[:400] or client_label, scope, subject)
+        found = await search(
+            session, system[:400] or client_label, scope, subject, session_factory=session_factory, settings=settings
+        )
     return injection_block(found)
 
 
@@ -291,7 +400,10 @@ async def _extract(
     async with session_factory() as session:
         for fact in facts[:10]:
             if isinstance(fact, str) and fact.strip():
-                await save(session, fact.strip(), scope, subject, "auto")
+                memory_id = await save(session, fact.strip(), scope, subject, "auto")
+                if memory_id:
+                    await session.commit()
+                    await attach_embedding(session_factory, settings, memory_id, fact.strip())
         await session.commit()
 
 

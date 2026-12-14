@@ -34,6 +34,7 @@ DEFAULTS: dict[str, Any] = {
     "optimizer_clear_at_least_tokens": 5_000,
     "memory_enabled": False,  # local memory: store + recall across conversations (opt-in)
     "memory_extraction": False,  # auto-extract facts after turns through the serving API-key account (costs tokens)
+    "memory_embedding": "",  # embedding model id, e.g. text-embedding-3-small; empty = keyword recall only
     "memory_retention_days": 0,  # 0 = keep everything
 }
 
@@ -63,6 +64,7 @@ class Settings:
     optimizer_clear_at_least_tokens: int = DEFAULTS["optimizer_clear_at_least_tokens"]
     memory_enabled: bool = DEFAULTS["memory_enabled"]
     memory_extraction: bool = DEFAULTS["memory_extraction"]
+    memory_embedding: str = DEFAULTS["memory_embedding"]
     memory_retention_days: int = DEFAULTS["memory_retention_days"]
 
     @staticmethod

@@ -9,7 +9,7 @@ from platformdirs import user_data_dir
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # FTS5 keyword index over memory contents (standalone table; rowid = memories.id; the app
 # writes and deletes alongside the memory row). Idempotent: every init runs it.
@@ -22,6 +22,7 @@ _ADDED_COLUMNS: dict[int, list[tuple[str, str, str]]] = {
         ("catalog", "description", "TEXT NOT NULL DEFAULT ''"),
         ("catalog", "max_output", "INTEGER"),
     ],
+    4: [("memories", "embedding", "TEXT")],  # JSON float array; NULL until embeddings are enabled
 }
 
 _engine: AsyncEngine | None = None

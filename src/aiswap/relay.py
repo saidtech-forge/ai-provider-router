@@ -744,6 +744,20 @@ MEMORY_TOOLS = [
 ]
 
 
+async def _last_id(db: Any, content: str, scope: str, subject: str) -> int:
+    from sqlalchemy import text as sql_text  # noqa: PLC0415
+
+    row = (
+        await db.execute(
+            sql_text(
+                "SELECT id FROM memories WHERE content = :c AND scope = :s AND subject = :u ORDER BY id DESC LIMIT 1"
+            ),
+            {"c": content, "s": scope, "u": subject},
+        )
+    ).scalar()
+    return int(row or 0)
+
+
 async def _memory_tool(
     session_factory: Any, settings: Any, session: Session, name: str, arguments: dict[str, Any]
 ) -> str:
@@ -752,11 +766,21 @@ async def _memory_tool(
     async with session_factory() as db:
         scope, subject = "agent", f"acct-{session.account_id}"
         if name == "memory_save":
-            await memory_mod.save(db, str(arguments.get("text") or ""), scope, subject, "tool")
+            content = str(arguments.get("text") or "")
+            await memory_mod.save(db, content, scope, subject, "tool")
             await db.commit()
+            memory_id = await _last_id(db, content, scope, subject)
+            await memory_mod.attach_embedding(session_factory, settings, memory_id, content)
             return "saved"
         if name == "memory_search":
-            found = await memory_mod.search(db, str(arguments.get("query") or ""), scope, subject)
+            found = await memory_mod.search(
+                db,
+                str(arguments.get("query") or ""),
+                scope,
+                subject,
+                session_factory=session_factory,
+                settings=settings,
+            )
             return "\n".join(f"- {item['content']}" for item in found) or "(nothing recalled)"
         if name == "memory_forget":
             removed = await memory_mod.forget(db, str(arguments.get("query") or ""), scope, subject)

@@ -984,6 +984,7 @@ def _settings_view(settings: Settings) -> dict[str, Any]:
         "optimizer_enabled": settings.optimizer_enabled,
         "memory_enabled": settings.memory_enabled,
         "memory_extraction": settings.memory_extraction,
+        "memory_embedding": settings.memory_embedding,
         "memory_retention_days": settings.memory_retention_days,
     }
 
