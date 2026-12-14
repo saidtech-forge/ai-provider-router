@@ -37,6 +37,37 @@ errors and timeouts, and tells you every swap. The command, package and data pat
 - **Usage you can see.** Per request: tokens, estimated cost, latency, failover chain. Caps
   demote or disable an account and alert you. The dashboard speaks English and Arabic (RTL).
 
+## Status board
+
+Every capability, and where it stands: **✅ working in the tool today**, **🔧 in progress (core landed, being wired)**, **📋 planned next**.
+
+```mermaid
+flowchart LR
+    subgraph done["✅ done"]
+        P1["One endpoint, both API shapes<br/>OpenAI + Anthropic compatible"]
+        P2["Automatic swapping<br/>429, quota, error, timeout"]
+        P3["Real-CLI plan relays<br/>claude CLI · codex CLI"]
+        P4["Account-channel pass-through<br/>Remote Control, cloud review"]
+        P5["Model groups · pools · caps<br/>usage ledger · notifications"]
+        P6["Memory CLI<br/>aiswap memory save/search/forget"]
+    end
+    subgraph working["🔧 in progress"]
+        W1["Context optimizer<br/>core merged, off by default"]
+        W2["Local memory store<br/>ADD-only, FTS5, schema v3"]
+    end
+    subgraph planned["📋 planned"]
+        F1["Memory MCP tools<br/>for every client through the relays"]
+        F2["Auto-extraction + injection<br/>on new conversations only"]
+        F3["Dashboard Memory page<br/>+ Settings toggles"]
+        F4["Optional embeddings<br/>routed through your pools"]
+    end
+    done ~~~ working ~~~ planned
+```
+
+Details: [spec 002](specs/002-memory-context/spec.md) covers the memory and context-optimizer
+design, its safety invariants (a live relay-matched conversation is never rewritten, tool_call
+pairing is never touched) and what ships in which phase.
+
 ## Stays on your machine
 
 - **Uses your original provider CLI or API key.** A plan account goes through the provider's own
