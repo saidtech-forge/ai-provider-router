@@ -1,11 +1,41 @@
 # AI Provider Router
 
+<p align="center">
+  <img src="docs/logo.svg" alt="AI Provider Router logo" width="180">
+</p>
+
+<h1 align="center">AI Provider Router</h1>
+
+<p align="center">
+  <strong>Every model you pay for. One endpoint. Zero token copying.</strong><br>
+  Your plans keep their own CLI. Your keys keep their own name. The router just swaps.
+</p>
+
+<p align="center">
+  <img src="docs/marketing-diagram.svg" alt="How the router routes: your tools to one local endpoint to your real provider CLIs and API keys" width="820">
+</p>
+
 [![Tests](https://github.com/saidtech-forge/ai-provider-router/actions/workflows/test.yml/badge.svg)](https://github.com/saidtech-forge/ai-provider-router/actions/workflows/test.yml)
 [![Lint](https://github.com/saidtech-forge/ai-provider-router/actions/workflows/lint.yml/badge.svg)](https://github.com/saidtech-forge/ai-provider-router/actions/workflows/lint.yml)
 
 **AI provider auto swap**: one local endpoint for all your AI accounts. Point any tool at
 `http://127.0.0.1:8787`; the router picks the account that serves the model, swaps on limits,
 errors and timeouts, and tells you every swap. The command, package and data paths are `aiswap`.
+
+## What it does
+
+- **One endpoint for every account.** OpenAI, Anthropic, OpenRouter, Z.AI, Ollama, local
+  servers, Claude plans, ChatGPT plans — all behind `127.0.0.1:8787` in both OpenAI and
+  Anthropic shapes.
+- **Automatic swapping.** Every request walks a chain of the accounts that serve the model; a
+  429, quota, error or timeout moves to the next account and you get a notification.
+- **Plan accounts through the real CLIs.** Claude plans run the actual `claude` CLI (one live
+  process per conversation); ChatGPT plans run the actual `codex` CLI in their own `CODEX_HOME`.
+  The provider sees its own CLI; the router holds no plan token.
+- **Account features keep working.** Claude Code's Remote Control, cloud review and feature
+  flags ride to Anthropic untouched — the router forwards what it does not serve itself.
+- **Usage you can see.** Per request: tokens, estimated cost, latency, failover chain. Caps
+  demote or disable an account and alert you. The dashboard speaks English and Arabic (RTL).
 
 ## Stays on your machine
 
@@ -22,18 +52,24 @@ errors and timeouts, and tells you every swap. The command, package and data pat
 ```mermaid
 flowchart LR
     subgraph PC["Your PC"]
-        C1["Claude Code / opencode<br/>VS Code extensions / scripts"]
+        C1["Claude Code / opencode<br/>Cline, Roo, Kilo / scripts"]
         R["AI Provider Router<br/>127.0.0.1:8787"]
         DB[("Local database<br/>accounts, pools, groups,<br/>usage, caps")]
         K[("OS credential store<br/>API keys and sign-ins")]
+        CL["claude CLI relay<br/>one process per conversation"]
+        CX["codex CLI relay<br/>one exec per turn in its own<br/>CODEX_HOME"]
         C1 -->|"one local endpoint"| R
         R <--> DB
         R <--> K
+        R --> CL
+        R --> CX
     end
-    R -->|"its own CLI sign-in"| P1["Claude plan"]
+    CL -->|"plan's own login"| P1["Claude plan"]
+    R -->|"everything but inference,<br/>untouched"| P0["Anthropic account channel<br/>Remote Control, cloud review"]
+    CX -->|"plan's own login"| P5["ChatGPT plan"]
     R -->|"API key"| P2["Anthropic API"]
     R -->|"API key"| P3["OpenRouter"]
-    R -->|"API key"| P4["Z.AI / Ollama / ChatGPT plan"]
+    R -->|"API key"| P4["Z.AI / Ollama"]
 ```
 
 The router keeps a list of accounts, what each lists, its limits and its state. For every request
@@ -118,10 +154,16 @@ Anything that accepts a custom OpenAI-compatible or Anthropic-compatible endpoin
 Claude Code, Cline/Roo/Kilo/Continue, scripts and SDKs, Hermes, agents run by Multica. Desktop
 chat apps that hard-wire their endpoint (ChatGPT desktop, Claude Desktop chat) cannot.
 
-Plans: Claude plans work through a relay of the real `claude` CLI on this PC; ChatGPT plans work
-through the same Codex sign-in OpenAI documents for third-party tools. Gemini plans are not
-supported: Google's terms do not allow it. Using a consumer plan outside its own app is your
-choice, acknowledged per account, and can breach a provider's terms.
+Plans: **Claude plans** are served by the real `claude` CLI — one live CLI process per
+conversation, the plan's own login, nothing stored; pointing Claude Code itself at the router
+keeps its account features (Remote Control, cloud review, feature flags) because every request
+the router does not serve is carried to Anthropic untouched. **ChatGPT plans** go through your
+real `codex` CLI in the account's own `CODEX_HOME` (`aiswap subscriptions-codex`) — one
+`codex exec` per turn, resumed per conversation, your tools offered as a local MCP server; the
+gateway holds no OpenAI credential at all. The older device sign-in (tokens in the OS
+credential store) stays for machines without the Codex CLI. **Gemini plans are not supported:**
+Google's terms do not allow it. Using a consumer plan outside its own app is your choice,
+acknowledged per account, and can breach a provider's terms.
 
 ## Tests and CI
 
