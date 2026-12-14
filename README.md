@@ -76,8 +76,12 @@ pairing is never touched) and what ships in which phase.
   CLI sign-in on this PC; an API account through its key. The router never borrows, copies or
   shares credentials between accounts, and never adds routing metadata to provider traffic.
 - **No data leaves your PC** except the request you sent to the provider you chose: the dashboard,
-  ledger and keys are local. Keys live in the OS credential store (Windows Credential Manager,
-  macOS Keychain, libsecret on Linux), never in the database, and there is no telemetry.
+  ledger, memory and keys are local. Keys live in the OS credential store (Windows Credential
+  Manager, macOS Keychain, libsecret on Linux), never in the database, and there is no telemetry.
+  Memories live in the local database, are never in exports, and never leave the machine.
+- **Memory never rewrites a live swap.** A conversation the relays already hold is served
+  exactly as it is; recall rides in the system prompt of requests, tool_call pairing is never
+  touched, and extraction (if enabled) runs after the answer in the background.
 - The gateway answers on loopback only; the dashboard is served on the same address.
 
 ## How it works
@@ -173,23 +177,31 @@ happen and are announced.
 ```powershell
 aiswap accounts add|list|edit|enable|disable|remove|verify
 aiswap accounts verify <id>                              # a new account is routed only once verified
+aiswap subscriptions-codex                               # connect a ChatGPT plan via your real codex CLI
 aiswap pools set <model> --order acc-a,acc-b              # optional: pin one model's order
 aiswap pools test <model>                                # check each account that would serve it
 aiswap groups suggest                                    # same model under several provider names
 aiswap groups set <name> --order a:model,b:model --aliases other-name
+aiswap memory save "durable fact"                        # remember across conversations (project scope)
+aiswap memory search "query"                             # recall: keywords + entity boost (+ vectors if enabled)
+aiswap memory forget "text"                              # remove matching memories
 aiswap usage show --day                                  # requests, tokens, swaps, estimated cost
 aiswap notifications list --unread
 aiswap clients                                            # snippet per tool, with the token filled in
-aiswap export backup.json                                 # keys are never in the file
+aiswap export backup.json                                 # keys and memories are never in the file
 aiswap update --check                                     # newer provider engine?
 aiswap doctor                                             # one-screen diagnostics
 # tray menu: pause/resume, per-account on/off, check for updates, open dashboard, quit
 ```
 
-Dashboard pages: **Status, Accounts, Models, Pools, Model groups, Usage, Notifications, Clients,
-Settings**. The **Clients** page also sets a tool up for you (opencode, Continue, Claude Code per
-project) and restores its original config from the backup it took; `aiswap configure … --rollback`
-does the same from the CLI.
+Memory and the context optimizer are toggled in **Settings → Enable local memory / Auto-extract
+facts / Embedding model** (or `PATCH /api/settings`); both are off by default.
+
+Dashboard pages: **Status, Accounts, Models, Pools, Model groups, Usage, Memory, Notifications,
+Clients, Settings**. The **Memory** page searches and forgets what the gateway remembers; the
+**Clients** page also sets a tool up for you (opencode, Continue, Claude Code per project) and
+restores its original config from the backup it took; `aiswap configure … --rollback` does the
+same from the CLI.
 
 ## What can and cannot use it
 
@@ -211,9 +223,11 @@ acknowledged per account, and can breach a provider's terms.
 ## Tests and CI
 
 Python: pytest against real SQLite, the real OS credential store and local mock providers; ruff
-and mypy. Dashboard: TypeScript, vitest and Playwright (EN and Arabic RTL). Packaging: the exe is
-built and smoke-tested against a mock provider; the installer is exercised install-uninstall in
-CI. Security: semgrep, bandit, trivy, pip/npm audit, trufflehog and CodeQL on every pull request.
+and mypy. Memory and the optimizer carry unit and integration tests (injection proven through
+the fake CLI, extraction through the mock provider, embedding recall with vectors). Dashboard:
+TypeScript, vitest and Playwright (EN and Arabic RTL). Packaging: the exe is built and
+smoke-tested against a mock provider; the installer is exercised install-uninstall in CI.
+Security: semgrep, bandit, trivy, pip/npm audit, trufflehog and CodeQL on every pull request.
 
 ## License
 
