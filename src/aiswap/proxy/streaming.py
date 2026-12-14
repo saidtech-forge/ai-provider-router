@@ -102,6 +102,54 @@ class ChainRunner:
         self.state = state
         self.errors = ProtocolErrors(meta.protocol)
 
+    async def _memory_block(self, payload: dict[str, Any]) -> str:
+        """The recall block for this request; empty unless memory is on."""
+        from aiswap import memory as memory_mod  # noqa: PLC0415
+
+        system = next(
+            (
+                memory_mod._text_of(m.get("content"))
+                for m in payload.get("messages", [])
+                if m.get("role") in {"system", "developer"}
+            ),
+            "",
+        )
+        return await memory_mod.inject_block(self.session_factory, self.settings, self.meta.client_label, system)
+
+    def _maybe_extract(
+        self,
+        session: Any,
+        account: Any,
+        api_key: str,
+        model: str,
+        attempt: dict[str, Any],
+        response: Any,
+        stream_text: str = "",
+    ) -> None:
+        """One background extraction after a completed turn; best-effort, API-key accounts only."""
+        from aiswap import memory as memory_mod  # noqa: PLC0415
+
+        if not (self.settings.memory_enabled and self.settings.memory_extraction):
+            return
+        text = stream_text or engine.response_text(response) if response is not None else stream_text
+        if not text:
+            return
+        user_text = memory_mod._text_of(
+            next((m.get("content") for m in reversed(attempt.get("messages", [])) if m.get("role") == "user"), "")
+        )
+        system_text = memory_mod._text_of(
+            next((m.get("content") for m in attempt.get("messages", []) if m.get("role") == "system"), "")
+        )
+        memory_mod.queue_extraction(
+            self.session_factory,
+            self.settings,
+            account,
+            api_key,
+            model,
+            system_text,
+            f"User: {user_text[:2000]}\n\nAssistant: {text[:2000]}",
+        )
+
     async def _api_key_for(self, session: AsyncSession, account: Account) -> str | None:
         import json as _json  # noqa: PLC0415
 
@@ -252,6 +300,7 @@ class ChainRunner:
             chain_labels: list[str] = []
             reasons: list[str] = []
             preferred_label = await self._preferred_label(session, entries)
+            memory_block = await self._memory_block(payload)
             while len(tried_ids) < self.settings.chain_depth:
                 account = await router.pick_account(session, entries, tried_ids, self.settings)
                 if account is None:
@@ -282,9 +331,10 @@ class ChainRunner:
                     continue
                 try:
                     response, usage = await engine.complete_non_stream(
-                        account, api_key, attempt, self.settings
+                        account, api_key, attempt, self.settings, memory_block
                     )
                     await self._note_long_cache_refusal(session)
+                    self._maybe_extract(session, account, api_key, attempt_model, attempt, response)
                 except engine.UpstreamError as exc:
                     reasons.append(f"{account.label}: {exc.reason}")
                     await router.record_failure(
@@ -375,6 +425,7 @@ class ChainRunner:
             chain_labels: list[str] = []
             reasons: list[str] = []
             preferred_label = await self._preferred_label(session, entries)
+            memory_block = await self._memory_block(payload)
             started = time.monotonic()
             handle: engine.StreamHandle | None = None
             while len(tried_ids) < self.settings.chain_depth:
@@ -406,7 +457,7 @@ class ChainRunner:
                     reasons.append(f"{account.label}: {cap} cap")
                     continue
                 try:
-                    handle = await engine.open_stream(account, api_key, attempt, self.settings)
+                    handle = await engine.open_stream(account, api_key, attempt, self.settings, memory_block)
                     await self._note_long_cache_refusal(session)
                 except engine.UpstreamError as exc:
                     reasons.append(f"{account.label}: {exc.reason}")
@@ -420,6 +471,7 @@ class ChainRunner:
                 finished = False
                 usage: dict[str, int] | None = None
                 interrupted: str | None = None
+                stream_text: list[str] = []
                 try:
                     while True:
                         try:
@@ -440,6 +492,7 @@ class ChainRunner:
                             sent_first = True
                         for line in adapter.feed(chunk):
                             yield line
+                        stream_text.append(engine.extract_text(chunk))
                         if reuse_key_ is not None:
                             collected.append(chunk_to_dict(chunk))
                         finished = finished or bool(choice_finish(chunk))
@@ -539,6 +592,7 @@ class ChainRunner:
                         int((time.monotonic() - started) * 1000),
                         usage is None,
                     )
+                self._maybe_extract(session, account, api_key, attempt_model, attempt, None, "".join(stream_text))
                 return
             # exhausted before first byte: protocol-correct terminal error stream
             await self._notify_exhausted(session, model, chain_labels, reasons)

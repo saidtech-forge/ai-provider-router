@@ -248,7 +248,9 @@ KEEPALIVE = object()  # returned by next_chunk when the upstream is quiet but it
 KEEPALIVE_S = 15.0
 
 
-async def open_stream(account: Account, api_key: str, payload: dict[str, Any], settings: Settings) -> StreamHandle:
+async def open_stream(
+    account: Account, api_key: str, payload: dict[str, Any], settings: Settings, memory_block: str = ""
+) -> StreamHandle:
     """Start a streaming attempt. Raises UpstreamError before any chunk (failover trigger)."""
     if uses_chatgpt(account):
         from aiswap import chatgpt  # noqa: PLC0415
@@ -258,12 +260,12 @@ async def open_stream(account: Account, api_key: str, payload: dict[str, Any], s
     if uses_claude_cli(account):
         from aiswap import relay  # noqa: PLC0415
 
-        iterator = await relay.open_stream(account, payload, settings)
+        iterator = await relay.open_stream(account, payload, settings, memory_block)
         return StreamHandle(account=account, served_model=resolve_served_model(account, ""), iterator=iterator)
     if uses_codex_cli(account):
         from aiswap import codex_relay  # noqa: PLC0415
 
-        iterator = await codex_relay.open_stream(account, payload, settings)
+        iterator = await codex_relay.open_stream(account, payload, settings, memory_block)
         return StreamHandle(account=account, served_model=resolve_served_model(account, ""), iterator=iterator)
     response = await _acompletion(account, api_key, payload, settings, stream=True)
     served = resolve_served_model(account, str(payload.get("model", "")))
@@ -347,7 +349,11 @@ def extract_text(chunk: Any) -> str:
 
 
 async def complete_non_stream(
-    account: Account, api_key: str, payload: dict[str, Any], settings: Settings
+    account: Account,
+    api_key: str,
+    payload: dict[str, Any],
+    settings: Settings,
+    memory_block: str = "",
 ) -> tuple[Any, dict[str, int]]:
     """Non-streaming call; raises UpstreamError on failover-trigger failures.
 
@@ -361,13 +367,18 @@ async def complete_non_stream(
     elif uses_claude_cli(account):
         from aiswap import relay  # noqa: PLC0415
 
-        response = await relay.complete(account, payload, settings)
+        response = await relay.complete(account, payload, settings, memory_block)
     elif uses_codex_cli(account):
         from aiswap import codex_relay  # noqa: PLC0415
 
-        response = await codex_relay.complete(account, payload, settings)
+        response = await codex_relay.complete(account, payload, settings, memory_block)
     else:
-        response = await _acompletion(account, api_key, payload, settings, stream=False)
+        served = {**payload}
+        if memory_block:  # the block rides only on API-key paths; relay shapes inject it themselves
+            from aiswap import memory as memory_mod  # noqa: PLC0415
+
+            memory_mod.append_to_system(served, memory_block)
+        response = await _acompletion(account, api_key, served, settings, stream=False)
     provider_usage = usage_from_response(response)
     if provider_usage is not None:
         usage = {**provider_usage, "estimated": False}

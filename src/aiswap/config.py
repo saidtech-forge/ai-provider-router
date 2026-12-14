@@ -33,10 +33,11 @@ DEFAULTS: dict[str, Any] = {
     "optimizer_keep_tool_uses": 5,
     "optimizer_clear_at_least_tokens": 5_000,
     "memory_enabled": False,  # local memory: store + recall across conversations (opt-in)
+    "memory_extraction": False,  # auto-extract facts after turns through the serving API-key account (costs tokens)
     "memory_retention_days": 0,  # 0 = keep everything
 }
 
-BOOL_SETTINGS = ("plan_web_tools", "cache_ttl_1h", "paused", "optimizer_enabled", "memory_enabled")
+BOOL_SETTINGS = ("plan_web_tools", "cache_ttl_1h", "paused", "optimizer_enabled", "memory_enabled", "memory_extraction")
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,7 @@ class Settings:
     optimizer_keep_tool_uses: int = DEFAULTS["optimizer_keep_tool_uses"]
     optimizer_clear_at_least_tokens: int = DEFAULTS["optimizer_clear_at_least_tokens"]
     memory_enabled: bool = DEFAULTS["memory_enabled"]
+    memory_extraction: bool = DEFAULTS["memory_extraction"]
     memory_retention_days: int = DEFAULTS["memory_retention_days"]
 
     @staticmethod
