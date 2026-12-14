@@ -58,19 +58,13 @@ flowchart LR
         P3["Real-CLI plan relays<br/>claude CLI · codex CLI"]
         P4["Account-channel pass-through<br/>Remote Control, cloud review"]
         P5["Model groups · pools · caps<br/>usage ledger · notifications"]
-        P6["Memory CLI<br/>aiswap memory save/search/forget"]
-    end
-    subgraph working["🔧 in progress"]
-        W1["Context optimizer<br/>merged, off by default"]
-        W2["Local memory store<br/>ADD-only, FTS5, schema v3"]
-        W3["Memory MCP tools<br/>served through the relays"]
-        W4["Injection + auto-extraction<br/>gated, off by default"]
-        W5["Dashboard Memory page<br/>+ /api/memory + settings toggles"]
+        P6["Memory: CLI + MCP tools,<br/>injection, dashboard page"]
+        P7["Context optimizer<br/>(off by default)"]
     end
     subgraph planned["📋 planned"]
         F1["Optional embeddings<br/>routed through your pools"]
     end
-    done ~~~ working ~~~ planned
+    done ~~~ planned
 ```
 
 Details: [spec 002](specs/002-memory-context/spec.md) covers the memory and context-optimizer
