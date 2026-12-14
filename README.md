@@ -44,31 +44,8 @@ errors and timeouts, and tells you every swap. The command, package and data pat
   and never touches a live swap.
 - **Context optimizer.** Old tool results and stale reasoning clear out of long conversations
   before they leave — Anthropic's own server-side strategies for native keys, the same
-  semantics locally for everyone else. Off by default.
-
-## Status board
-
-Every capability, and where it stands: **✅ working in the tool today**, **🔧 in progress (core landed, being wired)**, **📋 planned next**.
-
-```mermaid
-flowchart LR
-    subgraph done["✅ done"]
-        P1["One endpoint, both API shapes<br/>OpenAI + Anthropic compatible"]
-        P2["Automatic swapping<br/>429, quota, error, timeout"]
-        P3["Real-CLI plan relays<br/>claude CLI · codex CLI"]
-        P4["Account-channel pass-through<br/>Remote Control, cloud review"]
-        P5["Model groups · pools · caps<br/>usage ledger · notifications"]
-        P6["Memory: CLI + MCP tools,<br/>injection, dashboard page"]
-        P7["Context optimizer<br/>(off by default)"]
-        P8["Semantic memory recall<br/>optional pooled embeddings"]
-    end
-    planned["📋 planned — nothing; the board is green"]
-    done ~~~ planned
-```
-
-Details: [spec 002](specs/002-memory-context/spec.md) covers the memory and context-optimizer
-design, its safety invariants (a live relay-matched conversation is never rewritten, tool_call
-pairing is never touched) and what ships in which phase.
+  semantics locally for everyone else. Off by default. The design and its safety invariants
+  are written up in [spec 002](specs/002-memory-context/spec.md).
 
 ## Stays on your machine
 
