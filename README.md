@@ -39,8 +39,9 @@ errors and timeouts, and tells you every swap. The command, package and data pat
 
 - **Memory you control.** Local memory across conversations: the model can save and recall
   durable facts through tools the gateway hosts; the gateway can auto-extract facts after
-  turns (opt-in, it costs tokens); recall is injected into new conversations. Everything lives
-  in the local database, never leaves the machine, and never touches a live swap.
+  turns (opt-in, it costs tokens); recall is injected into requests. A dashboard **Memory**
+  page searches and forgets. Everything lives in the local database, never leaves the machine,
+  and never touches a live swap.
 - **Context optimizer.** Old tool results and stale reasoning clear out of long conversations
   before they leave — Anthropic's own server-side strategies for native keys, the same
   semantics locally for everyone else. Off by default.
@@ -64,10 +65,10 @@ flowchart LR
         W2["Local memory store<br/>ADD-only, FTS5, schema v3"]
         W3["Memory MCP tools<br/>served through the relays"]
         W4["Injection + auto-extraction<br/>gated, off by default"]
+        W5["Dashboard Memory page<br/>+ /api/memory + settings toggles"]
     end
     subgraph planned["📋 planned"]
-        F1["Dashboard Memory page<br/>+ Settings toggles"]
-        F2["Optional embeddings<br/>routed through your pools"]
+        F1["Optional embeddings<br/>routed through your pools"]
     end
     done ~~~ working ~~~ planned
 ```
