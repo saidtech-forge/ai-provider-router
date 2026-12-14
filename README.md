@@ -86,14 +86,16 @@ pairing is never touched) and what ships in which phase.
 flowchart LR
     subgraph PC["Your PC"]
         C1["Claude Code / opencode<br/>Cline, Roo, Kilo / scripts"]
-        R["AI Provider Router<br/>127.0.0.1:8787"]
+        R["AI Provider Router<br/>127.0.0.1:8787<br/>optimizer · pools · failover"]
         DB[("Local database<br/>accounts, pools, groups,<br/>usage, caps")]
         K[("OS credential store<br/>API keys and sign-ins")]
+        M[("Memory store<br/>facts + vectors, all local")]
         CL["claude CLI relay<br/>one process per conversation"]
         CX["codex CLI relay<br/>one exec per turn in its own<br/>CODEX_HOME"]
         C1 -->|"one local endpoint"| R
         R <--> DB
         R <--> K
+        R <-->|"recall into requests<br/>facts · vectors · extraction"| M
         R --> CL
         R --> CX
     end
@@ -103,6 +105,7 @@ flowchart LR
     R -->|"API key"| P2["Anthropic API"]
     R -->|"API key"| P3["OpenRouter"]
     R -->|"API key"| P4["Z.AI / Ollama"]
+    R -.->|"embedding model<br/>(optional)"| P6["the first active<br/>API-key account"]
 ```
 
 The router keeps a list of accounts, what each lists, its limits and its state. For every request
@@ -116,23 +119,30 @@ sequenceDiagram
     autonumber
     participant C as Client tool
     participant R as AI Provider Router
+    participant M as Memory store (local)
     participant D as Local database
     participant A as Provider A (account 1)
     participant B as Provider B (account 2)
 
     C->>R: POST /v1/chat/completions {model}
+    R->>M: recall facts for this request (hybrid: keywords + vectors)
+    R->>R: optimizer: clear old tool results past the trigger
     R->>D: accounts that serve the model, in order
-    R->>A: request using its own key or CLI sign-in
+    R->>A: request with recalled facts in the system prompt
     A-->>R: 429 rate limit / quota
     R->>D: note cooldown, record the swap
     R->>B: same model, account 2's own key
     B-->>R: streamed answer
     R->>D: usage, cost, failover chain
+    R-->>M: (auto-extract, opt-in) durable facts from the exchange
     R-->>C: the answer, unchanged shape
 ```
 
 A limit rests that account for its stated window and the next request tries it again. Every swap
-appears in the dashboard notification center and in `aiswap usage show`.
+appears in the dashboard notification center and in `aiswap usage show`. Memory is opt-in:
+recalled facts ride in the system prompt, the model can save and recall through the gateway's
+memory tools, and extraction (if enabled) runs in the background after the answer — a live
+relay-matched conversation is never rewritten, and nothing is sent anywhere but the provider.
 
 ## Install
 
