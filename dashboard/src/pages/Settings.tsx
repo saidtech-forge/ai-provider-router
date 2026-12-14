@@ -195,6 +195,17 @@ export function Settings() {
               </span>
             </label>
             <div>
+              <label className={labelCls} htmlFor="s-memory-embedding">{t('settings.memory_embedding')}</label>
+              <input
+                id="s-memory-embedding"
+                className={inputCls}
+                placeholder="text-embedding-3-small"
+                value={form.memory_embedding ?? ''}
+                onChange={(e) => setForm({ ...form, memory_embedding: e.target.value })}
+              />
+              <p className="mt-1 text-[11px] text-dim">{t('settings.memory_embedding_hint')}</p>
+            </div>
+            <div>
               <label className={labelCls} htmlFor="s-reuse">{t('settings.reuse')}</label>
               <input
                 id="s-reuse"

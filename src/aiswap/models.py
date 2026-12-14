@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 # states: unverified | active | cooling | unhealthy | disabled
@@ -169,6 +169,7 @@ class Memory(Base):
     created_at: Mapped[str] = mapped_column(String(40), nullable=False, default=iso_now)
     last_used_at: Mapped[str] = mapped_column(String(40), nullable=False, default=iso_now)
     uses: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    embedding: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON float array when embeddings are on
 
 
 class MemoryLink(Base):

@@ -60,10 +60,9 @@ flowchart LR
         P5["Model groups · pools · caps<br/>usage ledger · notifications"]
         P6["Memory: CLI + MCP tools,<br/>injection, dashboard page"]
         P7["Context optimizer<br/>(off by default)"]
+        P8["Semantic memory recall<br/>optional pooled embeddings"]
     end
-    subgraph planned["📋 planned"]
-        F1["Optional embeddings<br/>routed through your pools"]
-    end
+    planned["📋 planned — nothing; the board is green"]
     done ~~~ planned
 ```
 

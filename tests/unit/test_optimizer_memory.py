@@ -230,6 +230,35 @@ async def test_memory_api_endpoints(app_client, session):
     assert cleared["counts"].get("project", 0) == 0
 
 
+async def test_embeddings_blend_into_recall(engine, monkeypatch):
+    """With memory_embedding set, vectors are stored and a semantic-only hit is recalled."""
+    from aiswap.config import Settings
+    from aiswap.db import init_db, make_sessionmaker
+
+    await init_db(engine)
+    settings = Settings(proxy_token_hash=TOKEN, memory_enabled=True, memory_embedding="text-embedding-3-small")
+
+    async def fake_embed(factory, _settings, content: str):
+        lowered = content.lower()
+        if "xray" in lowered:
+            return [0.0, 1.0]
+        return [1.0, 0.0]  # alpha memory and the query share this vector
+
+    monkeypatch.setattr(memory, "embed", fake_embed)
+    sm = make_sessionmaker(engine)
+    async with sm() as s:
+        a = await memory.save(s, "alpha beta gamma", "agent", "tester", "manual")
+        await s.commit()
+        await memory.attach_embedding(sm, settings, a, "alpha beta gamma")
+        b = await memory.save(s, "xray yankee zulu", "agent", "tester", "manual")
+        await s.commit()
+        await memory.attach_embedding(sm, settings, b, "xray yankee zulu")
+    async with sm() as s:
+        # no keyword overlap at all: only the stored vector can find it
+        found = await memory.search(s, "qqq zzz", "agent", "tester", session_factory=sm, settings=settings)
+    assert found and found[0]["content"] == "alpha beta gamma"
+
+
 def test_entities_and_scope():
     found = memory.entities_in("Deploy script lives in D:/proj")
     assert "D:/proj" in found or any("proj" in entity for entity in found)
