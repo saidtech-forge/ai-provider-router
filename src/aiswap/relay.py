@@ -419,7 +419,9 @@ def _log_failure(session: Session, reason: str) -> None:
         )
 
 
-async def _spawn(account: Account, payload: dict[str, Any], settings: Settings, spare: bool) -> Session:
+async def _spawn(
+    account: Account, payload: dict[str, Any], settings: Settings, spare: bool, memory_block: str = ""
+) -> Session:
     session = Session(
         secret=pysecrets.token_urlsafe(32),
         account_id=account.id,
@@ -431,7 +433,8 @@ async def _spawn(account: Account, payload: dict[str, Any], settings: Settings, 
     promptdir = tempfile.mkdtemp(prefix="aiswap-relay-prompt-")
     session.dirs = [workdir, promptdir]
     system_file = os.path.join(promptdir, "system.txt")
-    await asyncio.to_thread(Path(system_file).write_text, _system(payload), "utf-8")
+    system_text = _system(payload) + (f"\n\n{memory_block}" if memory_block else "")
+    await asyncio.to_thread(Path(system_file).write_text, system_text, "utf-8")
     builtin = list(WEB_TOOLS) if settings.plan_web_tools else []
     allowed = list(builtin)
     args = [
@@ -508,13 +511,13 @@ def _take_spare(wanted: tuple[Any, ...]) -> Session | None:
     return None
 
 
-async def _keep_spare(account: Account, payload: dict[str, Any], settings: Settings) -> None:
+async def _keep_spare(account: Account, payload: dict[str, Any], settings: Settings, memory_block: str = "") -> None:
     """Start one spare process for this conversation shape, so the next new conversation skips the start-up."""
     wanted = shape(account, payload, settings)
     if any(s.spare and s.shape == wanted and s.alive() for s in SESSIONS.values()):
         return
     with contextlib.suppress(Exception):
-        await _spawn(account, payload, settings, spare=True)
+        await _spawn(account, payload, settings, spare=True, memory_block=memory_block)
 
 
 # ---- turns -----------------------------------------------------------------------------------------
@@ -618,7 +621,9 @@ async def _turn(session: Session, settings: Settings) -> AsyncIterator[Any]:
             return
 
 
-async def stream_chunks(account: Account, payload: dict[str, Any], settings: Settings) -> AsyncIterator[Any]:
+async def stream_chunks(
+    account: Account, payload: dict[str, Any], settings: Settings, memory_block: str = ""
+) -> AsyncIterator[Any]:
     _prune()
     fps = _user_fps(payload)
     session = _session_for_tool_results(payload, account)
@@ -640,20 +645,22 @@ async def stream_chunks(account: Account, payload: dict[str, Any], settings: Set
                 yield chunk
         return
     _close_superseded(payload, account, settings)
-    session = _take_spare(shape(account, payload, settings)) or await _spawn(account, payload, settings, spare=False)
+    session = _take_spare(shape(account, payload, settings)) or await _spawn(
+        account, payload, settings, spare=False, memory_block=memory_block
+    )
     async with session.lock:
         _system_text, first = transcript(payload)
         await _send(session, first, _images(last.get("content")) if last else [])
         session.user_fps = fps
-        asyncio.get_running_loop().create_task(_keep_spare(account, payload, settings))
+        asyncio.get_running_loop().create_task(_keep_spare(account, payload, settings, memory_block))
         async for chunk in _turn(session, settings):
             yield chunk
 
 
-async def open_stream(account: Account, payload: dict[str, Any], settings: Settings) -> Any:
+async def open_stream(account: Account, payload: dict[str, Any], settings: Settings, memory_block: str = "") -> Any:
     from aiswap.chatgpt import _Primed  # noqa: PLC0415
 
-    rest = stream_chunks(account, payload, settings)
+    rest = stream_chunks(account, payload, settings, memory_block)
     try:
         first = await asyncio.wait_for(rest.__anext__(), timeout=settings.timeout_first_byte_s + 60)
     except StopAsyncIteration as exc:
@@ -663,7 +670,7 @@ async def open_stream(account: Account, payload: dict[str, Any], settings: Setti
     return _Primed(first, rest)
 
 
-async def complete(account: Account, payload: dict[str, Any], settings: Settings) -> Any:
+async def complete(account: Account, payload: dict[str, Any], settings: Settings, memory_block: str = "") -> Any:
     from aiswap.chatgpt import _obj  # noqa: PLC0415
 
     text: list[str] = []

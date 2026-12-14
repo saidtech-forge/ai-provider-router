@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 from typing import Any
 
 from tests.conftest import TOKEN
 
 from aiswap import memory, optimizer
+from aiswap.models import Account
 
 LONG = "x" * 200  # ~50 estimated tokens per result
+FAKE = str(Path(__file__).resolve().parents[1] / "fake_codex.py")
 
 OPTIMIZER = {
     "enabled": True,
@@ -157,6 +161,57 @@ async def test_memory_tools_hidden_when_disabled(engine):
         assert await memory.search(session, "deploy script location", "project", "D:/proj") == []
         assert (await memory.count(session)).get("agent") == 1
 
+
+async def test_injection_rides_into_the_codex_cli(engine, monkeypatch):
+    """The recall block is prepended to what the CLI actually receives."""
+    from aiswap import codex_cli, codex_relay
+    from aiswap.config import Settings
+
+    monkeypatch.setattr(codex_cli, "cli_command", lambda: [sys.executable, FAKE])
+    monkeypatch.setenv("FAKE_CODEX_THREAD", "01fake-thread")
+    settings = Settings(proxy_token_hash=TOKEN, memory_enabled=True, timeout_first_byte_s=20, timeout_idle_s=20)
+    account = Account(provider="codex", id=1, label="codex-plan", kind="oauth_subscription", state="active")
+    payload = {"model": "gpt-6-luna", "messages": [{"role": "user", "content": "hello"}]}
+    chunks = [chunk async for chunk in codex_relay.stream_chunks(account, payload, settings, "REMEMBER-BLOCK")]
+    text = "".join(
+        (getattr(c.choices[0].delta, "content", "") or "") for c in chunks if getattr(c, "choices", None)
+    )
+    session_obj = next(iter(codex_relay.SESSIONS.values()), None)
+    if session_obj:
+        codex_relay._close(session_obj)
+    assert "codex says:" in text
+    assert "REMEMBER-BLOCK" in text
+
+
+async def test_extraction_saves_facts(engine, mock_server, monkeypatch):
+    from sqlalchemy import select
+    from tests.conftest import seed_account
+
+    from aiswap import engine as engine_mod
+    from aiswap.config import Settings
+    from aiswap.db import make_sessionmaker
+
+    sm = make_sessionmaker(engine)
+    async with sm() as session:
+        await seed_account(session, mock_server, "acc", "key-ok", 1, group=None)
+        await session.commit()
+        account = (await session.execute(select(Account))).scalars().one()
+    settings = Settings(proxy_token_hash=TOKEN, memory_enabled=True, memory_extraction=True)
+    monkeypatch.setattr(
+        engine_mod, "response_text", lambda _r: '{"facts": ["The deploy script lives in ops/deploy.ps1"]}'
+    )
+    await memory._extract(
+        sm,
+        settings,
+        account,
+        "key-ok",
+        "mock-ok",
+        "Working directory: D:\\proj",
+        "User: where is deploy?\nAssistant: ops/deploy.ps1",
+    )
+    async with sm() as check:
+        found = await memory.search(check, "deploy script", "project", "D:\\proj")
+    assert found and "ops/deploy.ps1" in found[0]["content"]
 
 def test_entities_and_scope():
     found = memory.entities_in("Deploy script lives in D:/proj")

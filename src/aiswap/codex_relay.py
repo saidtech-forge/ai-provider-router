@@ -402,7 +402,12 @@ async def _images_files(session_dirs: list[str], payload: dict[str, Any]) -> lis
 
 
 async def _spawn(
-    account: Account, payload: dict[str, Any], settings: Settings, prompt: str, resume: Session | None
+    account: Account,
+    payload: dict[str, Any],
+    settings: Settings,
+    prompt: str,
+    resume: Session | None,
+    memory_block: str = "",
 ) -> Session:
     session = Session(
         secret=pysecrets.token_urlsafe(32),
@@ -473,7 +478,8 @@ async def _spawn(
         _close(session)
         raise UpstreamError("error:CodexCliMissing") from exc
     if session.process.stdin is not None:
-        session.process.stdin.write(prompt.encode("utf-8"))
+        prompt_text = f"{memory_block}\n\n{prompt}" if memory_block else prompt
+        session.process.stdin.write(prompt_text.encode("utf-8"))
         with contextlib.suppress(Exception):
             await session.process.stdin.drain()
         session.process.stdin.close()
@@ -577,7 +583,9 @@ async def _turn(session: Session, settings: Settings) -> AsyncIterator[Any]:
             raise codex_cli.classify(str(event.get("error") or "turn failed"))
 
 
-async def stream_chunks(account: Account, payload: dict[str, Any], settings: Settings) -> AsyncIterator[Any]:
+async def stream_chunks(
+    account: Account, payload: dict[str, Any], settings: Settings, memory_block: str = ""
+) -> AsyncIterator[Any]:
     _prune()
     fps = _user_fps(payload)
     session = _session_for_tool_results(payload, account)
@@ -592,19 +600,21 @@ async def stream_chunks(account: Account, payload: dict[str, Any], settings: Set
     last = messages[-1] if messages else None
     resumable = _take_resumable(payload, account)
     if resumable is not None and isinstance(last, dict) and last.get("role") == "user" and _text(last.get("content")):
-        session = await _spawn(account, payload, settings, _next_prompt(payload), resumable)
+        prompt = _next_prompt(payload)
+        session = await _spawn(account, payload, settings, prompt, resumable, memory_block)
     else:
-        session = await _spawn(account, payload, settings, _first_prompt(payload), None)
+        prompt = _first_prompt(payload)
+        session = await _spawn(account, payload, settings, prompt, None, memory_block)
     async with session.lock:
         session.user_fps = fps
         async for chunk in _turn(session, settings):
             yield chunk
 
 
-async def open_stream(account: Account, payload: dict[str, Any], settings: Settings) -> Any:
+async def open_stream(account: Account, payload: dict[str, Any], settings: Settings, memory_block: str = "") -> Any:
     from aiswap.chatgpt import _Primed  # noqa: PLC0415
 
-    rest = stream_chunks(account, payload, settings)
+    rest = stream_chunks(account, payload, settings, memory_block)
     try:
         first = await asyncio.wait_for(rest.__anext__(), timeout=settings.timeout_first_byte_s + 60)
     except StopAsyncIteration as exc:
@@ -616,7 +626,7 @@ async def open_stream(account: Account, payload: dict[str, Any], settings: Setti
     return _Primed(first, rest)
 
 
-async def complete(account: Account, payload: dict[str, Any], settings: Settings) -> Any:
+async def complete(account: Account, payload: dict[str, Any], settings: Settings, memory_block: str = "") -> Any:
     from aiswap.chatgpt import _obj  # noqa: PLC0415
 
     text: list[str] = []

@@ -180,6 +180,102 @@ def injection_block(found: list[dict[str, Any]]) -> str:
     return f"[Remembered context (local, editable with the memory tools)]\n{lines}\n"
 
 
+async def inject_block(
+    session_factory: Any, settings: Any, client_label: str, system: str
+) -> str:
+    """The block to prepend for this request; empty when memory is off or nothing matched."""
+    if not settings.memory_enabled:
+        return ""
+    scope, subject = scope_for(client_label, system)
+    async with session_factory() as session:
+        found = await search(session, system[:400] or client_label, scope, subject)
+    return injection_block(found)
+
+
+def append_to_system(payload: dict[str, Any], block: str) -> None:
+    """One system message carries the block; inserted once, before the conversation."""
+    if not block:
+        return
+    messages = payload.get("messages") or []
+    for message in messages:
+        if message.get("role") in {"system", "developer"}:
+            message["content"] = f"{_text_of(message.get('content'))}\n\n{block}".strip()
+            return
+    payload["messages"] = [{"role": "system", "content": block}, *messages]
+
+
+def _text_of(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")
+    return ""
+
+
+EXTRACT_SYSTEM = (
+    "You extract durable facts worth remembering across conversations: rules, preferences, project "
+    "paths, decisions, people, standing commitments. No transient state, no code, no secrets, no "
+    'credentials. Reply with JSON only: {"facts": ["..."]}. Empty list when nothing is durable.'
+)
+
+_TASKS: set[Any] = set()
+
+
+def queue_extraction(
+    session_factory: Any,
+    settings: Any,
+    account: Any,
+    api_key: str,
+    model: str,
+    system: str,
+    exchange: str,
+) -> Any | None:
+    """One background extraction call after a completed turn; best-effort, never surfaces errors.
+
+    Only API-key accounts serve it: a plan account would spend the owner's subscription on it."""
+    import asyncio  # noqa: PLC0415
+
+    if not (settings.memory_enabled and settings.memory_extraction) or account.kind != "api_key":
+        return None
+    task = asyncio.create_task(_extract(session_factory, settings, account, api_key, model, system, exchange))
+    _TASKS.add(task)
+    task.add_done_callback(_TASKS.discard)
+    return task
+
+
+async def _extract(
+    session_factory: Any, settings: Any, account: Any, api_key: str, model: str, system: str, exchange: str
+) -> None:
+    from aiswap import engine  # noqa: PLC0415
+
+    scope, subject = scope_for("", system)
+    payload = {
+        "model": model,
+        "max_tokens": 500,
+        "messages": [
+            {"role": "system", "content": EXTRACT_SYSTEM},
+            {"role": "user", "content": f"Project: {subject}\n\nExchange:\n{exchange[:8000]}"},
+        ],
+    }
+    try:
+        response, _usage = await engine.complete_non_stream(account, api_key, payload, settings)
+    except Exception:  # noqa: BLE001 — extraction must never break a served request
+        return
+    raw = engine.response_text(response)
+    try:
+        start, end = raw.find("{"), raw.rfind("}")
+        facts = json.loads(raw[start : end + 1]).get("facts", [])
+    except (ValueError, AttributeError, TypeError):
+        return
+    if not isinstance(facts, list):
+        return
+    async with session_factory() as session:
+        for fact in facts[:10]:
+            if isinstance(fact, str) and fact.strip():
+                await save(session, fact.strip(), scope, subject, "auto")
+        await session.commit()
+
+
 def scope_for(client_label: str, system: str) -> tuple[str, str]:
     """(scope, subject): agent memory per client label; project memory when the caller names a folder."""
     match = re.search(r"(?im)^[-* ]*(?:primary |current )?working +directory[^:\n]*:", system or "")
