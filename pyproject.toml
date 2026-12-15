@@ -1,6 +1,6 @@
 [project]
 name = "aiswap"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local AI provider swap gateway — one endpoint, all your AI accounts"
 readme = "README.md"
 requires-python = ">=3.12"
