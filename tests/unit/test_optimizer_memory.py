@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -257,6 +258,39 @@ async def test_embeddings_blend_into_recall(engine, monkeypatch):
         # no keyword overlap at all: only the stored vector can find it
         found = await memory.search(s, "qqq zzz", "agent", "tester", session_factory=sm, settings=settings)
     assert found and found[0]["content"] == "alpha beta gamma"
+
+
+async def test_usage_limits_endpoint(app_client, session, mock_server):
+    """The limits view: caps with used and remaining, plan windows, today/month usage."""
+    from datetime import datetime
+
+    from tests.conftest import seed_account
+
+    from aiswap.models import AccountQuota, UsageEvent
+
+    account = await seed_account(session, mock_server, "acc", "key-ok", 1, group=None)
+    session.add(AccountQuota(account_id=account.id, kind="daily_usd", limit_value=10_000_000, on_breach="demote"))
+    session.add(
+        UsageEvent(
+            account_id=account.id,
+            request_id="r1",
+            pool="mock-ok",
+            requested_model="mock-ok",
+            served_model="openai/mock-ok",
+            tokens_in=10,
+            tokens_out=5,
+            cost_micros=2_000_000,
+            ts=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            status="ok",
+        )
+    )
+    await session.commit()
+    body = (await app_client[0].get("/api/usage/limits")).json()
+    mine = next(a for a in body["accounts"] if a["label"] == "acc")
+    assert mine["kind"] == "api_key"
+    assert mine["today"]["requests"] == 1 and mine["today"]["cost_micros"] == 2_000_000
+    cap = next(c for c in mine["caps"] if c["kind"] == "daily_usd")
+    assert cap == {"kind": "daily_usd", "limit": 10_000_000, "used": 2_000_000, "remaining": 8_000_000}
 
 
 def test_entities_and_scope():
