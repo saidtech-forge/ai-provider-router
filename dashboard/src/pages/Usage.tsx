@@ -17,6 +17,16 @@ import { useUI } from '../store'
 
 type Range = 7 | 14 | 30
 
+function windowName(name: string): string {
+  const pretty = name.replace('_', ' ')
+  if (pretty.startsWith('five hour')) return '5-hour'
+  if (pretty.startsWith('seven day')) {
+    const model = name.replace(/^seven[_ ]day[_ ]?/, '')
+    return model ? `Weekly — ${model}` : 'Weekly (7 day)'
+  }
+  return name
+}
+
 function isoDaysAgo(n: number): string {
   const d = new Date()
   d.setDate(d.getDate() - n)
@@ -235,7 +245,10 @@ export function Usage() {
           {(limits.data?.accounts ?? []).map((a) => (
             <div key={a.account_id} data-testid={`limits-${a.account_id}`} className="border border-edge bg-panel2 p-3">
               <div className="mb-2 flex items-center justify-between gap-2">
-                <span className="text-[13px] font-semibold text-text">{a.label}</span>
+                <span className="text-[13px] font-semibold text-text">
+                  {a.label}
+                  {a.plan && <span className="ml-2 rounded bg-amber/10 px-1.5 py-0.5 text-[11px] text-amber">{a.plan}</span>}
+                </span>
                 <span className="rounded bg-panel px-1.5 py-0.5 text-[11px] text-amber">
                   {a.kind === 'oauth_subscription' ? t('usage.limits_plan') : t('usage.limits_api')}
                 </span>
@@ -247,15 +260,18 @@ export function Usage() {
               {(a.plan_windows ?? []).map((w) => (
                 <div key={w.name} className="mb-2">
                   <div className="flex justify-between text-[11px] text-muted">
-                    <span>{w.name}</span>
+                    <span>{windowName(w.name)}</span>
                     <span>
-                      {t('usage.limits_remaining')}: {w.remaining_pct}%
+                      {w.used_pct}% · {t('usage.limits_remaining')}: {w.remaining_pct}%
                     </span>
                   </div>
                   <div className="h-2 w-full overflow-hidden rounded bg-panel">
-                    <div className="h-full bg-amber/70" style={{ width: `${w.remaining_pct}%` }} />
+                    <div
+                      className={`h-full ${w.remaining_pct <= 5 ? 'bg-red/70' : 'bg-amber/70'}`}
+                      style={{ width: `${Math.max(2, w.remaining_pct)}%` }}
+                    />
                   </div>
-                  {w.resets_at && <p className="text-[11px] text-dim">{t('usage.limits_resets')}: {w.resets_at}</p>}
+                  {w.resets_at && <p className="text-[11px] text-dim">{t('usage.limits_resets')}: {formatTimestamp(w.resets_at, locale)}</p>}
                 </div>
               ))}
               {a.caps.map((c) => (
