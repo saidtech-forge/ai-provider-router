@@ -893,6 +893,92 @@ async def usage(
     }
 
 
+@router.get("/usage/limits")
+async def usage_limits(request: Request) -> dict[str, Any]:
+    """Per account: what it is (plan or API), what it used today/this month, and what remains.
+
+    Plan accounts report the provider's own windows (Claude's five-hour and seven-day); API
+    accounts report each configured cap with used and remaining. Requests and dollars are
+    aggregated from the local ledger (UTC windows)."""
+    from datetime import UTC, datetime, timedelta  # noqa: PLC0415
+
+    from aiswap import plan_usage  # noqa: PLC0415
+
+    state = _state(request)
+    async with state.session_factory() as session:
+        accounts = (await session.execute(select(Account).order_by(Account.id))).scalars().all()
+        quotas = (await session.execute(select(AccountQuota))).scalars().all()
+        events = (await session.execute(select(UsageEvent.account_id, UsageEvent.ts, UsageEvent.cost_micros))).all()
+    now = datetime.now(UTC)
+    day_prefix, month_prefix = now.strftime("%Y-%m-%d"), now.strftime("%Y-%m")
+    minute_start = (now - timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M")
+    per: dict[int, dict[str, int]] = {}
+    for account_id, ts, cost in events:
+        bucket = per.setdefault(
+            account_id,
+            {"day_requests": 0, "month_requests": 0, "minute_requests": 0, "day_usd": 0, "month_usd": 0},
+        )
+        if ts.startswith(day_prefix):
+            bucket["day_requests"] += 1
+            bucket["day_usd"] += cost or 0
+        if ts.startswith(month_prefix):
+            bucket["month_requests"] += 1
+            bucket["month_usd"] += cost or 0
+        if ts >= minute_start:
+            bucket["minute_requests"] += 1
+    by_account: dict[int, list[AccountQuota]] = {}
+    for quota in quotas:
+        by_account.setdefault(quota.account_id, []).append(quota)
+    out = []
+    for account in accounts:
+        used = per.get(account.id, {})
+        plan = plan_usage.view(account.id) if account.provider == "claude-cli" else None
+        caps = []
+        for quota in by_account.get(account.id, []):
+            used_value = {
+                "rpm": used.get("minute_requests", 0),
+                "daily_requests": used.get("day_requests", 0),
+                "monthly_requests": used.get("month_requests", 0),
+                "daily_usd": used.get("day_usd", 0),
+                "monthly_usd": used.get("month_usd", 0),
+            }.get(quota.kind, 0)
+            caps.append(
+                {
+                    "kind": quota.kind,
+                    "limit": quota.limit_value,
+                    "used": used_value,
+                    "remaining": max(0, quota.limit_value - used_value),
+                }
+            )
+        windows = None
+        if plan is not None and plan.get("windows"):
+            windows = [
+                {
+                    "name": name,
+                    "used_pct": round(float(window.get("utilization") or 0) * 100, 1),
+                    "remaining_pct": round(100 - float(window.get("utilization") or 0) * 100, 1),
+                    "resets_at": window.get("resets_at"),
+                    "status": window.get("status"),
+                }
+                for name, window in plan["windows"].items()
+            ]
+        out.append(
+            {
+                "account_id": account.id,
+                "label": account.label,
+                "provider": account.provider,
+                "kind": account.kind,
+                "state": account.state,
+                "disabled_reason": account.disabled_reason,
+                "today": {"requests": used.get("day_requests", 0), "cost_micros": used.get("day_usd", 0)},
+                "month": {"requests": used.get("month_requests", 0), "cost_micros": used.get("month_usd", 0)},
+                "plan_windows": windows,
+                "caps": caps,
+            }
+        )
+    return {"accounts": out}
+
+
 async def _unpriced_models(session: Any, events: list[UsageEvent]) -> list[str]:
     """Models that served requests but have no known price, so their cost shows as $0 without being measured."""
     accounts = {a.id: a for a in (await session.execute(select(Account))).scalars().all()}

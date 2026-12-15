@@ -13,6 +13,7 @@ import type {
   Notification,
   Pool,
   MemoryView,
+  LimitsResponse,
   Settings,
   StatusResponse,
   Subscription,
@@ -163,6 +164,7 @@ export const api = {
   },
   notifications: () => request<Notification[]>('/api/notifications'),
   memory: (q?: string) => request<MemoryView>(`/api/memory${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+  usageLimits: () => request<LimitsResponse>('/api/usage/limits'),
   forgetMemory: (q?: string) =>
     request<{ removed: number }>(`/api/memory${q ? `?q=${encodeURIComponent(q)}` : ''}`, { method: 'DELETE' }),
   readNotifications: (ids: string[]) =>

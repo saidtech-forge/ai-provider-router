@@ -75,6 +75,38 @@ export interface MemoryView {
   memories: MemoryItem[]
 }
 
+export interface PlanWindowStatus {
+  name: string
+  used_pct: number
+  remaining_pct: number
+  resets_at?: string | null
+  status?: string | null
+}
+
+export interface CapStatus {
+  kind: string
+  limit: number
+  used: number
+  remaining: number
+}
+
+export interface AccountLimits {
+  account_id: number
+  label: string
+  provider: string
+  kind: string
+  state: string
+  disabled_reason?: string | null
+  today: { requests: number; cost_micros: number }
+  month: { requests: number; cost_micros: number }
+  plan_windows?: PlanWindowStatus[] | null
+  caps: CapStatus[]
+}
+
+export interface LimitsResponse {
+  accounts: AccountLimits[]
+}
+
 export interface StatusResponse {
   version: string
   proxy_up: boolean
