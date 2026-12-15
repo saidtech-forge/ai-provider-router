@@ -235,6 +235,8 @@ async def claude_connect(request: Request, body: ClaudeConnectIn) -> dict[str, A
         session.add(account)
         await session.flush()
         refs_out: dict[str, Any] = dict(identity)
+        if plan:
+            refs_out["plan"] = plan  # e.g. claude_max — the plan badge on usage views
         if token:
             refs_out["oauth_access"] = secrets.set_secret(account.id, "oauth_access", token)
         account.secret_refs = json.dumps(refs_out)
@@ -933,6 +935,15 @@ async def usage_limits(request: Request) -> dict[str, Any]:
     for account in accounts:
         used = per.get(account.id, {})
         plan = plan_usage.view(account.id) if account.provider == "claude-cli" else None
+        refs = json.loads(account.secret_refs or "{}")
+        plan_name = refs.get("plan")
+        if account.provider == "claude-cli" and not plan_name:  # connected before plans were stored
+            config_dir = refs.get("claude_config_dir")
+            logged_in, plan_type = await asyncio.to_thread(subscriptions_mod.claude_login, config_dir)
+            if plan_type:
+                plan_name = plan_type
+                refs["plan"] = plan_type
+                account.secret_refs = json.dumps(refs)
         caps = []
         for quota in by_account.get(account.id, []):
             used_value = {
@@ -969,10 +980,12 @@ async def usage_limits(request: Request) -> dict[str, Any]:
                 "provider": account.provider,
                 "kind": account.kind,
                 "state": account.state,
+                "plan": plan_name,
                 "disabled_reason": account.disabled_reason,
                 "today": {"requests": used.get("day_requests", 0), "cost_micros": used.get("day_usd", 0)},
                 "month": {"requests": used.get("month_requests", 0), "cost_micros": used.get("month_usd", 0)},
                 "plan_windows": windows,
+                "plan_windows_at": (plan or {}).get("at"),
                 "caps": caps,
             }
         )

@@ -96,10 +96,12 @@ export interface AccountLimits {
   provider: string
   kind: string
   state: string
+  plan?: string | null
   disabled_reason?: string | null
   today: { requests: number; cost_micros: number }
   month: { requests: number; cost_micros: number }
   plan_windows?: PlanWindowStatus[] | null
+  plan_windows_at?: string | null
   caps: CapStatus[]
 }
 
