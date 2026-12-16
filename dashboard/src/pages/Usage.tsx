@@ -177,7 +177,100 @@ export function Usage() {
         </>
       )}
 
-      <Card title={t('usage.events')} className="mt-4">
+      <Card title={t('usage.limits_title')}>
+        <p className="mb-3 text-[12px] text-muted">{t('usage.limits_note')}</p>
+        {limits.isLoading && <Loading />}
+        {limits.error && <ErrorBox message={String(limits.error)} />}
+        {limits.data && limits.data.accounts.length === 0 && (
+          <p className="text-[13px] text-muted">{t('usage.limits_empty')}</p>
+        )}
+        <div className="grid gap-3 md:grid-cols-2">
+          {(limits.data?.accounts ?? []).map((a) => (
+            <div key={a.account_id} data-testid={`limits-${a.account_id}`} className="border border-edge bg-panel2 p-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="text-[13px] font-semibold text-text">
+                  {a.label}
+                  {a.plan && <span className="ml-2 rounded bg-amber/10 px-1.5 py-0.5 text-[11px] text-amber">{a.plan}</span>}
+                </span>
+                <span className="rounded bg-panel px-1.5 py-0.5 text-[11px] text-amber">
+                  {a.kind === 'oauth_subscription' ? t('usage.limits_plan') : t('usage.limits_api')}
+                </span>
+              </div>
+              <p className="mb-2 text-[11px] text-muted">
+                {t('usage.limits_today')}: {formatNumber(a.today.requests, locale)} · {formatCostMicros(a.today.cost_micros, locale)} ·{' '}
+                {t('usage.limits_month')}: {formatNumber(a.month.requests, locale)} · {formatCostMicros(a.month.cost_micros, locale)}
+              </p>
+              {(a.plan_windows ?? []).map((w) => (
+                <div key={w.name} className="mb-2">
+                  <div className="flex justify-between text-[11px] text-muted">
+                    <span>{windowName(w.name)}</span>
+                    <span>
+                      {w.used_pct}% · {t('usage.limits_remaining')}: {w.remaining_pct}%
+                    </span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded bg-panel">
+                    <div
+                      className={`h-full ${w.remaining_pct <= 5 ? 'bg-red/70' : 'bg-amber/70'}`}
+                      style={{ width: `${Math.max(2, w.remaining_pct)}%` }}
+                    />
+                  </div>
+                  {w.resets_at && <p className="text-[11px] text-dim">{t('usage.limits_resets')}: {formatTimestamp(w.resets_at, locale)}</p>}
+                </div>
+              ))}
+              {a.provider_exhausted && (
+                <p data-testid={`limits-exhausted-${a.account_id}`} className="mb-2 rounded border border-red/40 bg-red/10 px-2 py-1 text-[11px] text-red">
+                  {t('usage.limits_exhausted')}
+                </p>
+              )}
+              {a.provider_balance?.remaining_usd != null && (
+                <p className="mb-2 text-[12px] text-green">
+                  {t('usage.limits_provider_balance')}: {a.provider_balance.remaining_usd < 0 ? '-' : ''}${Math.abs(a.provider_balance.remaining_usd).toFixed(2)}
+                </p>
+              )}
+              {a.provider_balance?.remaining_text && (
+                <p className="mb-2 text-[12px] text-green">
+                  {t('usage.limits_provider_balance')}: {a.provider_balance.remaining_text} {a.provider_balance.currency}
+                </p>
+              )}
+              {(a.provider_balance?.windows ?? []).map((w) => (
+                <div key={w.name} className="mb-2">
+                  <div className="flex justify-between text-[11px] text-muted">
+                    <span>{w.name}</span>
+                    <span>
+                      {w.used_pct}% · {t('usage.limits_remaining')}: {w.remaining_pct}%
+                    </span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded bg-panel">
+                    <div className={`h-full ${w.remaining_pct <= 5 ? 'bg-red/70' : 'bg-cyan/70'}`} style={{ width: `${Math.max(2, w.remaining_pct)}%` }} />
+                  </div>
+                </div>
+              ))}
+              {a.caps.map((c) => (
+                <div key={c.kind} className="mb-2">
+                  <div className="flex justify-between text-[11px] text-muted">
+                    <span>
+                      {c.kind} <span className="text-dim">({t('usage.limits_cap_local')})</span>
+                    </span>
+                    <span>
+                      {formatNumber(c.used, locale)} / {formatNumber(c.limit, locale)} · {t('usage.limits_remaining')}: {formatNumber(c.remaining, locale)}
+                    </span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded bg-panel">
+                    <div
+                      className={`h-full ${c.remaining === 0 ? 'bg-red/70' : 'bg-cyan/70'}`}
+                      style={{ width: `${Math.min(100, (c.used / Math.max(1, c.limit)) * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+              {a.kind === 'oauth_subscription' && !a.plan_windows && a.provider !== 'claude-cli' && (
+                <p className="text-[11px] text-dim">{t('usage.limits_plan_unknown')}</p>
+              )}
+            </div>
+          ))}
+        </div>
+      </Card>
+      <Card title={t('usage.events')}>
         {eventsQ.isLoading && <Loading />}
         {eventsQ.isError && <ErrorBox message={String(eventsQ.error)} />}
         {eventsQ.data && eventsQ.data.rows.length === 0 && <p className="text-muted">{t('usage.no_events')}</p>}
@@ -233,69 +326,6 @@ export function Usage() {
             </table>
           </div>
         )}
-      </Card>
-      <Card title={t('usage.limits_title')}>
-        <p className="mb-3 text-[12px] text-muted">{t('usage.limits_note')}</p>
-        {limits.isLoading && <Loading />}
-        {limits.error && <ErrorBox message={String(limits.error)} />}
-        {limits.data && limits.data.accounts.length === 0 && (
-          <p className="text-[13px] text-muted">{t('usage.limits_empty')}</p>
-        )}
-        <div className="grid gap-3 md:grid-cols-2">
-          {(limits.data?.accounts ?? []).map((a) => (
-            <div key={a.account_id} data-testid={`limits-${a.account_id}`} className="border border-edge bg-panel2 p-3">
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <span className="text-[13px] font-semibold text-text">
-                  {a.label}
-                  {a.plan && <span className="ml-2 rounded bg-amber/10 px-1.5 py-0.5 text-[11px] text-amber">{a.plan}</span>}
-                </span>
-                <span className="rounded bg-panel px-1.5 py-0.5 text-[11px] text-amber">
-                  {a.kind === 'oauth_subscription' ? t('usage.limits_plan') : t('usage.limits_api')}
-                </span>
-              </div>
-              <p className="mb-2 text-[11px] text-muted">
-                {t('usage.limits_today')}: {formatNumber(a.today.requests, locale)} · {formatCostMicros(a.today.cost_micros, locale)} ·{' '}
-                {t('usage.limits_month')}: {formatNumber(a.month.requests, locale)} · {formatCostMicros(a.month.cost_micros, locale)}
-              </p>
-              {(a.plan_windows ?? []).map((w) => (
-                <div key={w.name} className="mb-2">
-                  <div className="flex justify-between text-[11px] text-muted">
-                    <span>{windowName(w.name)}</span>
-                    <span>
-                      {w.used_pct}% · {t('usage.limits_remaining')}: {w.remaining_pct}%
-                    </span>
-                  </div>
-                  <div className="h-2 w-full overflow-hidden rounded bg-panel">
-                    <div
-                      className={`h-full ${w.remaining_pct <= 5 ? 'bg-red/70' : 'bg-amber/70'}`}
-                      style={{ width: `${Math.max(2, w.remaining_pct)}%` }}
-                    />
-                  </div>
-                  {w.resets_at && <p className="text-[11px] text-dim">{t('usage.limits_resets')}: {formatTimestamp(w.resets_at, locale)}</p>}
-                </div>
-              ))}
-              {a.caps.map((c) => (
-                <div key={c.kind} className="mb-2">
-                  <div className="flex justify-between text-[11px] text-muted">
-                    <span>{c.kind}</span>
-                    <span>
-                      {formatNumber(c.used, locale)} / {formatNumber(c.limit, locale)} · {t('usage.limits_remaining')}: {formatNumber(c.remaining, locale)}
-                    </span>
-                  </div>
-                  <div className="h-2 w-full overflow-hidden rounded bg-panel">
-                    <div
-                      className={`h-full ${c.remaining === 0 ? 'bg-red/70' : 'bg-cyan/70'}`}
-                      style={{ width: `${Math.min(100, (c.used / Math.max(1, c.limit)) * 100)}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
-              {a.kind === 'oauth_subscription' && !a.plan_windows && a.provider !== 'claude-cli' && (
-                <p className="text-[11px] text-dim">{t('usage.limits_plan_unknown')}</p>
-              )}
-            </div>
-          ))}
-        </div>
       </Card>
     </div>
   )
