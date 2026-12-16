@@ -904,7 +904,7 @@ async def usage_limits(request: Request) -> dict[str, Any]:
     aggregated from the local ledger (UTC windows)."""
     from datetime import UTC, datetime, timedelta  # noqa: PLC0415
 
-    from aiswap import plan_usage  # noqa: PLC0415
+    from aiswap import balances, plan_usage  # noqa: PLC0415
 
     state = _state(request)
     async with state.session_factory() as session:
@@ -973,6 +973,17 @@ async def usage_limits(request: Request) -> dict[str, Any]:
                 }
                 for name, window in plan["windows"].items()
             ]
+        provider_balance = None
+        if account.kind == "api_key":
+            from aiswap import secrets  # noqa: PLC0415
+
+            refs = json.loads(account.secret_refs or "{}")
+            api_key = secrets.get_secret(refs["api_key"]) if refs.get("api_key") else None
+            if api_key:
+                provider_balance = await balances.fetch(account, api_key)
+        provider_exhausted = account.state == "quota_exhausted" or (
+            account.disabled_reason or ""
+        ).lower().startswith(("billing", "balance", "insufficient"))
         out.append(
             {
                 "account_id": account.id,
@@ -987,6 +998,8 @@ async def usage_limits(request: Request) -> dict[str, Any]:
                 "plan_windows": windows,
                 "plan_windows_at": (plan or {}).get("at"),
                 "caps": caps,
+                "provider_balance": provider_balance,
+                "provider_exhausted": provider_exhausted,
             }
         )
     return {"accounts": out}

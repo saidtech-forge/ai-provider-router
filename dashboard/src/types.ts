@@ -90,6 +90,13 @@ export interface CapStatus {
   remaining: number
 }
 
+export interface ProviderBalance {
+  remaining_usd?: number
+  remaining_text?: string
+  currency?: string
+  windows?: { name: string; used_pct: number; remaining_pct: number }[]
+}
+
 export interface AccountLimits {
   account_id: number
   label: string
@@ -103,6 +110,8 @@ export interface AccountLimits {
   plan_windows?: PlanWindowStatus[] | null
   plan_windows_at?: string | null
   caps: CapStatus[]
+  provider_balance?: ProviderBalance | null
+  provider_exhausted?: boolean
 }
 
 export interface LimitsResponse {

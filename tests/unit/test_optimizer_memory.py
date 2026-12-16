@@ -260,7 +260,7 @@ async def test_embeddings_blend_into_recall(engine, monkeypatch):
     assert found and found[0]["content"] == "alpha beta gamma"
 
 
-async def test_usage_limits_endpoint(app_client, session, mock_server):
+async def test_usage_limits_endpoint(app_client, session, mock_server, monkeypatch):
     """The limits view: caps with used and remaining, plan windows, today/month usage."""
     from datetime import datetime
 
@@ -270,6 +270,12 @@ async def test_usage_limits_endpoint(app_client, session, mock_server):
 
     account = await seed_account(session, mock_server, "acc", "key-ok", 1, group=None)
     session.add(AccountQuota(account_id=account.id, kind="daily_usd", limit_value=10_000_000, on_breach="demote"))
+    from aiswap import balances
+
+    async def fake_fetch(acct: Any, key: str) -> dict[str, Any]:
+        return {"remaining_usd": 12.5, "currency": "USD"}
+
+    monkeypatch.setattr(balances, "fetch", fake_fetch)
     session.add(
         UsageEvent(
             account_id=account.id,
@@ -288,6 +294,7 @@ async def test_usage_limits_endpoint(app_client, session, mock_server):
     body = (await app_client[0].get("/api/usage/limits")).json()
     mine = next(a for a in body["accounts"] if a["label"] == "acc")
     assert mine["kind"] == "api_key"
+    assert mine["provider_balance"] == {"remaining_usd": 12.5, "currency": "USD"}
     assert mine["today"]["requests"] == 1 and mine["today"]["cost_micros"] == 2_000_000
     cap = next(c for c in mine["caps"] if c["kind"] == "daily_usd")
     assert cap == {"kind": "daily_usd", "limit": 10_000_000, "used": 2_000_000, "remaining": 8_000_000}
