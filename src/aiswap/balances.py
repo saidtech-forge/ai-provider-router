@@ -72,13 +72,27 @@ async def _zai_coding(account: Any, api_key: str, headers: dict[str, str]) -> di
 _FETCHERS = {
     "openrouter": _openrouter,
     "deepseek": _deepseek,
-    "zai-coding-plan": _zai_coding,
+    "zai-coding": _zai_coding,
 }
+
+
+def _match(account: Any) -> str | None:
+    """The fetcher for this account, by its actual base URL — preset accounts are all
+    stored as provider 'openai' with a base override, so the provider name is useless."""
+    base = (account.base_url_override or "").lower()
+    if "openrouter.ai" in base:
+        return "openrouter"
+    if "api.deepseek.com" in base:
+        return "deepseek"
+    if "api.z.ai" in base and "/coding/" in base:
+        return "zai-coding"
+    return {"openrouter": "openrouter", "deepseek": "deepseek", "zai-coding-plan": "zai-coding"}.get(account.provider)
 
 
 async def fetch(account: Any, api_key: str) -> dict[str, Any] | None:
     """The provider's own balance/limits for this account, cached 5 minutes."""
-    fetcher = _FETCHERS.get(account.provider)
+    which = _match(account)
+    fetcher = _FETCHERS.get(which or "")
     if fetcher is None or not api_key:
         return None
     cached = _CACHE.get(account.id)
