@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -79,12 +80,13 @@ _FETCHERS = {
 def _match(account: Any) -> str | None:
     """The fetcher for this account, by its actual base URL — preset accounts are all
     stored as provider 'openai' with a base override, so the provider name is useless."""
-    base = (account.base_url_override or "").lower()
-    if "openrouter.ai" in base:
+    base = account.base_url_override or ""
+    host = (urlparse(base).hostname or "").lower() if base else ""
+    if host == "openrouter.ai":
         return "openrouter"
-    if "api.deepseek.com" in base:
+    if host == "api.deepseek.com":
         return "deepseek"
-    if "api.z.ai" in base and "/coding/" in base:
+    if host == "api.z.ai" and "/coding/" in base:
         return "zai-coding"
     return {"openrouter": "openrouter", "deepseek": "deepseek", "zai-coding-plan": "zai-coding"}.get(account.provider)
 
