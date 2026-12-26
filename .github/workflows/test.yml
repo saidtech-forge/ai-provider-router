@@ -18,7 +18,7 @@ jobs:
       - run: uv run pytest --cov=src/aiswap --cov-report=xml
         env:
           AISWAP_KEYRING_BACKEND: alt
-      - uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5
+      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           use_oidc: true
           files: coverage.xml
@@ -43,7 +43,7 @@ jobs:
         working-directory: dashboard
       - run: npx playwright test
         working-directory: dashboard
-      - uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5
+      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         if: hashFiles('dashboard/coverage/lcov.info') != ''
         with:
           use_oidc: true
