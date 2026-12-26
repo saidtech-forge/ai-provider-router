@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="AI Provider Router logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0d1319"/>
+      <stop offset="1" stop-color="#0a0f14"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#f2b23e"/>
+      <stop offset="1" stop-color="#e08a1e"/>
+    </linearGradient>
+    <linearGradient id="cyan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#4fd1c5"/>
+      <stop offset="1" stop-color="#2b9fd8"/>
+    </linearGradient>
+  </defs>
+
+  <!-- tile -->
+  <rect x="16" y="16" width="480" height="480" rx="96" fill="url(#bg)" stroke="#1f2730" stroke-width="6"/>
+
+  <!-- top rail: amber, left to right, arrowhead continuing the curve -->
+  <path d="M 108 216 C 150 128, 362 128, 404 216" fill="none" stroke="url(#amber)" stroke-width="30" stroke-linecap="round"/>
+  <polygon points="424,257 377,229 431,203" fill="#e08a1e"/>
+
+  <!-- bottom rail: cyan, right to left, arrowhead continuing the curve -->
+  <path d="M 404 296 C 362 384, 150 384, 108 296" fill="none" stroke="url(#cyan)" stroke-width="30" stroke-linecap="round"/>
+  <polygon points="88,337 135,309 81,283" fill="#2b9fd8"/>
+
+  <!-- central router node: rounded diamond with a pulse dot -->
+  <rect x="196" y="196" width="120" height="120" rx="28" fill="#11161d" stroke="#2b3540" stroke-width="6"
+        transform="rotate(45 256 256)"/>
+  <circle cx="256" cy="256" r="26" fill="#e6edf3"/>
+  <circle cx="256" cy="256" r="10" fill="#0a0f14"/>
+</svg>

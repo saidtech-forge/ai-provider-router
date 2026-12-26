@@ -1,0 +1,30 @@
+# agent folder (spec-kit warning: may hold credentials/private artifacts)
+.claude/
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# local data — never commit real keys or DBs
+*.db
+*.db-wal
+*.db-shm
+.env
+*.local.json
+
+# dashboard
+node_modules/
+dashboard/dist/
+
+# logs
+*.log
+
+# os
+Thumbs.db
+.DS_Store

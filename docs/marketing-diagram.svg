@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1640 560" width="1640" height="560" role="img"
+     aria-label="Your tools point at one local endpoint; the router serves each model from the right account through the provider's own CLI or API key, swapping on limits">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0d1319"/>
+      <stop offset="1" stop-color="#0a0f14"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#f2b23e"/>
+      <stop offset="1" stop-color="#e08a1e"/>
+    </linearGradient>
+    <linearGradient id="cyan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#4fd1c5"/>
+      <stop offset="1" stop-color="#2b9fd8"/>
+    </linearGradient>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#e08a1e"/>
+    </marker>
+    <marker id="arr-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#4fd1c5"/>
+    </marker>
+    <marker id="arr-grey" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#8b98a5"/>
+    </marker>
+  </defs>
+
+  <rect width="1640" height="560" rx="24" fill="url(#bg)"/>
+  <text x="820" y="58" text-anchor="middle" fill="#e6edf3" font-family="Consolas, 'Cascadia Mono', Menlo, monospace" font-size="34" font-weight="bold">One endpoint. Every model you pay for.</text>
+  <text x="820" y="92" text-anchor="middle" fill="#8b98a5" font-family="Consolas, 'Cascadia Mono', Menlo, monospace" font-size="20">the router picks the account · swaps on 429, quota, error, timeout · tells you every swap</text>
+
+  <!-- left column: your tools -->
+  <g font-family="Consolas, 'Cascadia Mono', Menlo, monospace">
+    <text x="40" y="150" fill="#8b98a5" font-size="19">YOUR TOOLS</text>
+    <rect x="40" y="170" width="250" height="54" rx="12" fill="#11161d" stroke="#1f2730" stroke-width="2"/>
+    <text x="165" y="204" text-anchor="middle" fill="#e6edf3" font-size="20">Claude Code</text>
+    <rect x="40" y="236" width="250" height="54" rx="12" fill="#11161d" stroke="#1f2730" stroke-width="2"/>
+    <text x="165" y="270" text-anchor="middle" fill="#e6edf3" font-size="20">opencode · Cline · Roo</text>
+    <rect x="40" y="302" width="250" height="54" rx="12" fill="#11161d" stroke="#1f2730" stroke-width="2"/>
+    <text x="165" y="336" text-anchor="middle" fill="#e6edf3" font-size="20">scripts · SDKs · agents</text>
+    <text x="40" y="402" fill="#8b98a5" font-size="18">point them all at</text>
+    <rect x="40" y="418" width="250" height="44" rx="12" fill="#0c1218" stroke="#2b3540" stroke-width="2"/>
+    <text x="165" y="447" text-anchor="middle" fill="#4fd1c5" font-size="20">127.0.0.1:8787</text>
+  </g>
+
+  <!-- center: the router -->
+  <g font-family="Consolas, 'Cascadia Mono', Menlo, monospace">
+    <rect x="560" y="170" width="330" height="240" rx="16" fill="#11161d" stroke="#f2b23e" stroke-width="3"/>
+    <text x="725" y="212" text-anchor="middle" fill="#e6edf3" font-size="24" font-weight="bold">AI Provider Router</text>
+    <text x="725" y="240" text-anchor="middle" fill="#8b98a5" font-size="15">local · loopback only · no telemetry</text>
+
+    <!-- chain walk inside the router -->
+    <circle cx="640" cy="290" r="22" fill="#0c1218" stroke="#e08a1e" stroke-width="3"/>
+    <text x="640" y="297" text-anchor="middle" fill="#e08a1e" font-size="18">1</text>
+    <circle cx="725" cy="290" r="22" fill="#0c1218" stroke="#8b98a5" stroke-width="3"/>
+    <text x="725" y="297" text-anchor="middle" fill="#8b98a5" font-size="18">2</text>
+    <circle cx="810" cy="290" r="22" fill="#0c1218" stroke="#8b98a5" stroke-width="3"/>
+    <text x="810" y="297" text-anchor="middle" fill="#8b98a5" font-size="18">3</text>
+    <line x1="666" y1="290" x2="699" y2="290" stroke="#4fd1c5" stroke-width="3" stroke-dasharray="6 5" marker-end="url(#arr-cyan)"/>
+    <text x="725" y="336" text-anchor="middle" fill="#f2b23e" font-size="17">swap on 429 / quota / error</text>
+
+    <!-- counters -->
+    <text x="612" y="374" fill="#4fd1c5" font-size="16">usage · cost · caps</text>
+    <text x="612" y="396" fill="#f2b23e" font-size="16">swap notifications</text>
+  </g>
+
+  <!-- tools -> router -->
+  <path d="M 296 262 L 552 262" stroke="#8b98a5" stroke-width="3" marker-end="url(#arr-grey)"/>
+  <text x="410" y="288" text-anchor="middle" fill="#8b98a5" font-size="15" font-family="Consolas, monospace">OpenAI + Anthropic shapes</text>
+
+  <!-- right column: accounts -->
+  <g font-family="Consolas, 'Cascadia Mono', Menlo, monospace">
+    <text x="1210" y="150" fill="#8b98a5" font-size="17">YOUR ACCOUNTS — each with its own credential</text>
+
+    <!-- plans group -->
+    <rect x="1000" y="170" width="600" height="150" rx="16" fill="#0c1218" stroke="#1f2730" stroke-width="2"/>
+    <text x="1020" y="200" fill="#f2b23e" font-size="18" font-weight="bold">PLANS — the provider's own CLI, its own login</text>
+
+    <rect x="1020" y="216" width="250" height="40" rx="10" fill="#11161d" stroke="#2b3540" stroke-width="2"/>
+    <text x="1145" y="242" text-anchor="middle" fill="#e6edf3" font-size="17">claude CLI relay</text>
+    <text x="1300" y="242" fill="#8b98a5" font-size="17">&#8594; Claude plan</text>
+
+    <rect x="1020" y="266" width="250" height="40" rx="10" fill="#11161d" stroke="#2b3540" stroke-width="2"/>
+    <text x="1145" y="292" text-anchor="middle" fill="#e6edf3" font-size="17">codex CLI relay</text>
+    <text x="1300" y="292" fill="#8b98a5" font-size="17">&#8594; ChatGPT plan</text>
+
+    <!-- api keys group -->
+    <rect x="1000" y="336" width="600" height="126" rx="16" fill="#0c1218" stroke="#1f2730" stroke-width="2"/>
+    <text x="1020" y="366" fill="#4fd1c5" font-size="18" font-weight="bold">API KEYS — each key stays in the OS credential store</text>
+    <text x="1020" y="398" fill="#e6edf3" font-size="17">Anthropic API · OpenRouter · Z.AI</text>
+    <text x="1020" y="426" fill="#e6edf3" font-size="17">Ollama · local servers · more</text>
+    <text x="1020" y="450" fill="#8b98a5" font-size="15">keys never in the database · never in the export</text>
+  </g>
+
+  <!-- router -> accounts -->
+  <path d="M 896 240 L 994 240" stroke="#e08a1e" stroke-width="3" marker-end="url(#arr-amber)"/>
+  <path d="M 896 400 L 994 400" stroke="#4fd1c5" stroke-width="3" marker-end="url(#arr-cyan)"/>
+
+  <!-- footer strip -->
+  <g font-family="Consolas, 'Cascadia Mono', Menlo, monospace">
+    <rect x="40" y="490" width="1560" height="46" rx="12" fill="#0c1218" stroke="#1f2730" stroke-width="2"/>
+    <text x="820" y="520" text-anchor="middle" fill="#8b98a5" font-size="16">
+      local database · OS credential store · per-request usage, cost and failover chain · caps with alerts · English &amp; Arabic dashboard · tray controls
+    </text>
+  </g>
+</svg>
